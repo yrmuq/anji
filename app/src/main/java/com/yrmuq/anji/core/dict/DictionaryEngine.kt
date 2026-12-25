@@ -7,6 +7,7 @@ import java.io.File
 import java.io.InputStream
 import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
 
 data class DictMetadata(
     val locale: String,
@@ -49,6 +50,9 @@ class AospBinaryDict private constructor(
 
     override val rootRef: Int = 0
     private val bodyLength: Int = data.size - bodyStart
+    // Cache hot upper-level trie node groups so beam decoding avoids repeated byte decoding & allocations.
+    private val groupCache = ConcurrentHashMap<Int, List<TrieNode>>(512)
+    private val maxCachedGroups = 2048
 
     companion object {
         private const val MAGIC = 0x9bc13afe.toInt()
@@ -161,6 +165,7 @@ class AospBinaryDict private constructor(
 
     override fun readChildren(groupRef: Int): List<TrieNode> {
         if (groupRef < 0 || groupRef >= bodyLength) return emptyList()
+        groupCache[groupRef]?.let { return it }
         val countAndPos = readNodeCount(groupRef)
         val count = (countAndPos ushr 32).toInt()
         var pos = countAndPos.toInt()
@@ -253,6 +258,9 @@ class AospBinaryDict private constructor(
             }
 
             result.add(TrieNode(sb.toString(), freq, childRef, hasBigrams, nodeStart))
+        }
+        if (groupCache.size < maxCachedGroups) {
+            groupCache.putIfAbsent(groupRef, result)
         }
         return result
     }

@@ -325,4 +325,75 @@ class SpatialTypingEngineTest {
         assertEquals("привет", neighborRes.autocorrectWord)
         assertEquals("привет", neighborRes.suggestions.first().word)
     }
+
+    @Test
+    fun correctsRareRussianParticleDeToZheWithoutBreakingCommonShortWords() {
+        val ruDict = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
+        val geom = ruGeometry()
+        val profile = AdaptiveTouchProfile()
+        val personal = PersonalDictionary()
+
+        // Rare "де" (freq=30) must correct to adjacent ultra-common "же" (freq=176)
+        val deRes = decoder.decode(
+            touches = "де".map { tapFor(geom, it) },
+            literalWord = "де",
+            locale = "ru",
+            geometry = geom,
+            adaptiveProfile = profile,
+            dictionary = ruDict,
+            personalDictionary = personal,
+            previousWord = null,
+            aggressiveness = AutocorrectAggressiveness.MEDIUM,
+        )
+        assertEquals("же", deRes.autocorrectWord)
+
+        // Common 2-letter Russian words must never be overwritten
+        for (common in listOf("да", "не", "на", "по", "за", "то", "же")) {
+            val res = decoder.decode(
+                touches = common.map { tapFor(geom, it) },
+                literalWord = common,
+                locale = "ru",
+                geometry = geom,
+                adaptiveProfile = profile,
+                dictionary = ruDict,
+                personalDictionary = personal,
+                previousWord = null,
+                aggressiveness = AutocorrectAggressiveness.MEDIUM,
+            )
+            assertNull("Common word '$common' should not be replaced (got ${res.autocorrectWord})", res.autocorrectWord)
+        }
+
+        // Once explicitly saved in personal dictionary, "де" is respected and not replaced
+        personal.addExplicit("де", "ru")
+        val savedRes = decoder.decode(
+            touches = "де".map { tapFor(geom, it) },
+            literalWord = "де",
+            locale = "ru",
+            geometry = geom,
+            adaptiveProfile = profile,
+            dictionary = ruDict,
+            personalDictionary = personal,
+            previousWord = null,
+            aggressiveness = AutocorrectAggressiveness.MEDIUM,
+        )
+        assertNull(savedRes.autocorrectWord)
+
+        // Warm-cache decode speed sanity benchmark across 20 Russian typos
+        val startNs = System.nanoTime()
+        repeat(20) {
+            decoder.decode(
+                touches = "привкт".map { tapFor(geom, it) },
+                literalWord = "привкт",
+                locale = "ru",
+                geometry = geom,
+                adaptiveProfile = profile,
+                dictionary = ruDict,
+                personalDictionary = personal,
+                previousWord = null,
+                aggressiveness = AutocorrectAggressiveness.MEDIUM,
+            )
+        }
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+        assertTrue("20 cached Russian decodes took too long: ${elapsedMs}ms", elapsedMs < 2000L)
+    }
 }

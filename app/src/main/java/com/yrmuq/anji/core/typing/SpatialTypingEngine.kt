@@ -406,9 +406,13 @@ class SpatialBeamDecoder {
         val autocorrectWord = chooseAutocorrect(
             literalWord = literalWord,
             literalIsKnown = literalIsKnown,
+            literalInPersonal = literalInPersonal,
             literalFreq = literalFreq,
             literalCandidate = literalCandidate,
             topCandidate = top,
+            sortedCandidates = sorted,
+            dictionary = dictionary,
+            geometry = geometry,
             aggressiveness = aggressiveness,
             minAllowedLen = minAllowedLen,
             maxAllowedLen = maxAllowedLen,
@@ -780,19 +784,33 @@ class SpatialBeamDecoder {
     private fun chooseAutocorrect(
         literalWord: String,
         literalIsKnown: Boolean,
+        literalInPersonal: Boolean,
         literalFreq: Int,
         literalCandidate: SuggestionCandidate?,
         topCandidate: SuggestionCandidate?,
+        sortedCandidates: List<SuggestionCandidate>,
+        dictionary: TrieDictionary?,
+        geometry: LayoutGeometry,
         aggressiveness: AutocorrectAggressiveness,
         minAllowedLen: Int,
         maxAllowedLen: Int,
     ): String? {
         if (aggressiveness == AutocorrectAggressiveness.OFF) return null
+        if (literalWord.length < 2) return null
+
+        // Rare dictionary artifact (e.g. archaic "де" freq=30) vs ultra-common physical neighbor ("же" freq=176):
+        // never override words explicitly saved in the user's personal dictionary.
+        if (literalIsKnown && !literalInPersonal && literalFreq in 1..45 &&
+            (aggressiveness == AutocorrectAggressiveness.MEDIUM || aggressiveness == AutocorrectAggressiveness.MAXIMUM)
+        ) {
+            val rareOverride = findUltraCommonNeighborOverride(literalWord, literalFreq, sortedCandidates, dictionary, geometry)
+            if (rareOverride != null) return rareOverride
+        }
+
         if (topCandidate == null) return null
         if (topCandidate.word.any { it.isWhitespace() }) return null
         if (topCandidate.word.length !in minAllowedLen..maxAllowedLen) return null
         if (topCandidate.word.equals(literalWord, ignoreCase = true)) return null
-        if (literalWord.length < 2) return null
 
         val topScore = topCandidate.score
         val litScore = literalCandidate?.score ?: -6.0
@@ -810,7 +828,7 @@ class SpatialBeamDecoder {
             AutocorrectAggressiveness.MEDIUM -> {
                 if (!literalIsKnown && topScore > -0.6 && abs(topCandidate.word.length - literalWord.length) <= 2) {
                     topCandidate.word
-                } else if (literalIsKnown && literalFreq < 35 && margin > 2.2 && topCandidate.word.length == literalWord.length) {
+                } else if (literalIsKnown && !literalInPersonal && literalFreq < 35 && margin > 2.2 && topCandidate.word.length == literalWord.length) {
                     topCandidate.word
                 } else {
                     null
@@ -819,13 +837,56 @@ class SpatialBeamDecoder {
             AutocorrectAggressiveness.MAXIMUM -> {
                 if (!literalIsKnown && topScore > -1.4) {
                     topCandidate.word
-                } else if (literalIsKnown && margin > 1.5 && topCandidate.word.length == literalWord.length) {
+                } else if (literalIsKnown && !literalInPersonal && margin > 1.5 && topCandidate.word.length == literalWord.length) {
                     topCandidate.word
                 } else {
                     null
                 }
             }
         }
+    }
+
+    private fun findUltraCommonNeighborOverride(
+        literalWord: String,
+        literalFreq: Int,
+        sortedCandidates: List<SuggestionCandidate>,
+        dictionary: TrieDictionary?,
+        geometry: LayoutGeometry,
+    ): String? {
+        if (dictionary == null) return null
+        val lowerLit = literalWord.lowercase()
+        var bestWord: String? = null
+        var bestFreq = 0
+
+        for (cand in sortedCandidates) {
+            val w = cand.word
+            if (w.length != literalWord.length || w.equals(literalWord, ignoreCase = true)) continue
+            if (w.any { it.isWhitespace() }) continue
+            val lowerW = w.lowercase()
+            var diffIdx = -1
+            var diffCount = 0
+            for (i in lowerLit.indices) {
+                if (lowerLit[i] != lowerW[i]) {
+                    diffIdx = i
+                    diffCount++
+                    if (diffCount > 1) break
+                }
+            }
+            if (diffCount != 1 || diffIdx < 0) continue
+
+            val b1 = geometry.keyForChar(lowerLit[diffIdx]) ?: continue
+            val b2 = geometry.keyForChar(lowerW[diffIdx]) ?: continue
+            val dx = (b1.centerX - b2.centerX) / geometry.averageKeyWidth.coerceAtLeast(1f)
+            val dy = (b1.centerY - b2.centerY) / geometry.averageKeyHeight.coerceAtLeast(1f)
+            if ((dx * dx + dy * dy).toDouble() > NEIGHBOR_RADIUS_SQ) continue
+
+            val candFreq = dictionary.lookupFrequency(lowerW)
+            if (candFreq >= 130 && candFreq >= literalFreq * 3.5 && candFreq > bestFreq) {
+                bestFreq = candFreq
+                bestWord = w
+            }
+        }
+        return bestWord
     }
 
     private fun applyCasePattern(candidate: String, typed: String): String {

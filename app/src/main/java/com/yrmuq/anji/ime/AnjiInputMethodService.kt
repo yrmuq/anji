@@ -95,6 +95,9 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     private var pendingAutocorrectWord: String? = null
     private var offerSaveWord: String? = null
     private var revertedUnknownWord: String? = null
+    private var lastRenderedBannerKey: String? = null
+    private var learningStateDirty = false
+    private var lastPersistMs = 0L
     private var swipeBaseCursor: Int = -1
     private var isPluginBusy = false
     private var ignoreSelectionResetUntilMs = 0L
@@ -869,13 +872,41 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     ) {
         val original = composingText.toString()
         val touchesSnapshot = currentTouches.toList()
-        val corrected = if (!isSensitiveField) pendingAutocorrectWord else null
+        val loc = activePack.code
+        val dict = if (!isSensitiveField) dictionaryRepo.getDictionary(loc) else null
+
+        // Resolve autocorrect synchronously right on word boundary using warm trie cache (no async race, zero wasted work per letter).
+        val corrected = if (!isSensitiveField && original.length >= 2 &&
+            settings.aggressiveness != com.yrmuq.anji.core.typing.AutocorrectAggressiveness.OFF
+        ) {
+            val litFreq = dict?.lookupFrequency(original) ?: 0
+            val litPersonal = personalDictionary.contains(original, loc)
+            val skipDecode = litPersonal ||
+                (litFreq >= 100 && settings.aggressiveness != com.yrmuq.anji.core.typing.AutocorrectAggressiveness.MAXIMUM)
+            if (skipDecode) {
+                null
+            } else {
+                decoder.decode(
+                    touches = touchesSnapshot,
+                    literalWord = original,
+                    locale = loc,
+                    geometry = keyboardView.geometry,
+                    adaptiveProfile = touchProfile,
+                    dictionary = dict,
+                    personalDictionary = personalDictionary,
+                    previousWord = previousWord,
+                    aggressiveness = settings.aggressiveness,
+                ).autocorrectWord
+            }
+        } else {
+            null
+        }
         val committed = corrected ?: original
 
+        markInternalEditWindow()
         ic.commitText(committed + trailingSeparator, 1)
 
         if (!isSensitiveField && original.isNotEmpty()) {
-            val loc = activePack.code
             if (corrected != null && !corrected.equals(original, ignoreCase = true)) {
                 lastAutoCorrection = LastAutoCorrection(
                     originalTyped = original,
@@ -885,7 +916,6 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                 )
             } else {
                 lastAutoCorrection = null
-                val dict = dictionaryRepo.getDictionary(loc)
                 val known = (dict?.lookupFrequency(committed) ?: 0) > 0 || personalDictionary.contains(committed, loc)
                 if (known) {
                     personalDictionary.recordKnownWordUse(committed, loc)
@@ -902,7 +932,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                 personalDictionary.recordBigram(prev, committed, loc)
             }
             previousWord = committed
-            persistLearningStateAsync()
+            markLearningDirtyAndMaybePersist()
         }
 
         resetComposingState(clearPreviousWord = false)
@@ -923,7 +953,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         if (clearPreviousWord) previousWord = null
     }
 
-    // --- Background Autocorrect & "+ word" Banner ---
+    // --- Fast "+ word" Banner Check (no per-keystroke beam search!) ---
 
     private fun refreshSuggestionsAsync() {
         decodeJob?.cancel()
@@ -936,48 +966,43 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         }
 
         val literal = composingText.toString()
-        val touches = currentTouches.toList()
-        val loc = activePack.code
-        val prev = previousWord
-        val geom = keyboardView.geometry
-        val aggressiveness = settings.aggressiveness
-
-        decodeJob = scope.launch {
-            if (literal.isEmpty()) {
-                pendingAutocorrectWord = null
-                offerSaveWord = null
-                renderSuggestionBar()
-                return@launch
-            }
-
-            val result = withContext(Dispatchers.Default) {
-                val dict = dictionaryRepo.getDictionary(loc)
-                decoder.decode(
-                    touches = touches,
-                    literalWord = literal,
-                    locale = loc,
-                    geometry = geom,
-                    adaptiveProfile = touchProfile,
-                    dictionary = dict,
-                    personalDictionary = personalDictionary,
-                    previousWord = prev,
-                    aggressiveness = aggressiveness,
-                )
-            }
-            pendingAutocorrectWord = result.autocorrectWord
-            offerSaveWord = result.offerSaveWord
+        if (literal.length < 2) {
+            pendingAutocorrectWord = null
+            offerSaveWord = null
             renderSuggestionBar()
+            return
         }
+
+        val loc = activePack.code
+        val dict = dictionaryRepo.getDictionary(loc)
+        val known = (dict?.lookupFrequency(literal) ?: 0) > 0 || personalDictionary.contains(literal, loc)
+        offerSaveWord = if (!known) literal else null
+        renderSuggestionBar()
     }
 
     private fun renderSuggestionBar() {
         if (!::suggestionSlotsContainer.isInitialized) return
         val palette = resolvePalette()
         updatePluginButtonVisual(palette)
+
+        val undoPlugin = lastPluginReplacement
+        val saveWord = if (isSensitiveField) {
+            null
+        } else {
+            when {
+                offerSaveWord != null && composingText.isNotEmpty() -> offerSaveWord
+                revertedUnknownWord != null -> revertedUnknownWord
+                else -> null
+            }
+        }
+
+        val bannerKey = "${undoPlugin != null}|${saveWord.orEmpty()}|${palette.background}"
+        if (bannerKey == lastRenderedBannerKey) return
+        lastRenderedBannerKey = bannerKey
+
         suggestionSlotsContainer.removeAllViews()
 
         // 1. Undo chip right after a DeepSeek replacement
-        val undoPlugin = lastPluginReplacement
         if (undoPlugin != null) {
             suggestionSlotsContainer.addView(
                 makeActionChip(
@@ -993,11 +1018,6 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         if (isSensitiveField) return
 
         // 2. Centered "+ word" banner only (no word suggestion slots)
-        val saveWord = when {
-            offerSaveWord != null && composingText.isNotEmpty() -> offerSaveWord
-            revertedUnknownWord != null -> revertedUnknownWord
-            else -> null
-        }
         if (saveWord != null) {
             suggestionSlotsContainer.addView(
                 makeActionChip(
@@ -1008,7 +1028,8 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                     personalDictionary.addExplicit(saveWord, activePack.code)
                     offerSaveWord = null
                     revertedUnknownWord = null
-                    persistLearningStateAsync()
+                    learningStateDirty = true
+                    persistLearningStateAsync(force = true)
                     Toast.makeText(this, getString(R.string.ime_word_saved, saveWord), Toast.LENGTH_SHORT).show()
                     refreshSuggestionsAsync()
                 }
@@ -1018,6 +1039,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
     private fun renderSwipeDeleteCounter(charCount: Int) {
         if (!::suggestionSlotsContainer.isInitialized) return
+        lastRenderedBannerKey = null
         val palette = resolvePalette()
         suggestionSlotsContainer.removeAllViews()
         val tv = TextView(this).apply {
@@ -1205,11 +1227,24 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
     // --- Helpers ---
 
-    private fun persistLearningStateAsync() {
-        scope.launch(Dispatchers.IO) { persistLearningState() }
+    private fun markLearningDirtyAndMaybePersist() {
+        learningStateDirty = true
+        val now = SystemClock.uptimeMillis()
+        if (now - lastPersistMs >= 15_000L) {
+            persistLearningStateAsync(force = false)
+        }
     }
 
-    private fun persistLearningState() {
+    private fun persistLearningStateAsync(force: Boolean = false) {
+        if (!force && !learningStateDirty) return
+        lastPersistMs = SystemClock.uptimeMillis()
+        learningStateDirty = false
+        scope.launch(Dispatchers.IO) { persistLearningState(force = true) }
+    }
+
+    private fun persistLearningState(force: Boolean = false) {
+        if (!force && !learningStateDirty) return
+        learningStateDirty = false
         runCatching { preferences.savePersonalDictionary(personalDictionary) }
         runCatching { preferences.saveAdaptiveTouchProfile(touchProfile) }
     }

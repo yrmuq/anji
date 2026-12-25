@@ -176,6 +176,9 @@ class KeyboardCanvasView @JvmOverloads constructor(
         private set
 
     private var pressedKey: KeyBounds? = null
+    private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
+    private var lastActiveX: Float = 0f
+    private var lastActiveY: Float = 0f
     private var longPressChoices: List<String> = emptyList()
     private var selectedLongPressIdx: Int = 0
     private var longPressOriginKey: KeyBounds? = null
@@ -487,37 +490,45 @@ class KeyboardCanvasView @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val x = event.x
-        val y = event.y
-
+        val actionIndex = event.actionIndex
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                cancelTimers()
-                longPressChoices = emptyList()
-                longPressOriginKey = null
-                isBackspaceHold = false
-                downX = x
-                downY = y
-                downTimeMs = event.eventTime
+                startPointerTouch(event, actionIndex)
+                return true
+            }
 
-                val key = geometry.findKeyAt(x, y)
-                pressedKey = key
-                if (key != null) {
-                    val xRatio = if (width > 0) (key.centerX / width.toFloat()).coerceIn(0f, 1f) else 0.5f
-                    listener?.onKeyFeedback(key.spec.action, xRatio)
-                    if (key.spec.action == KeyAction.BACKSPACE) {
-                        val available = listener?.onBackspaceSwipeAvailableChars() ?: 200
-                        backspaceSwipe.onTouchDown(x, available)
-                        handler.postDelayed(longPressRunnable, 380L)
-                    } else if (key.spec.longPressChars.isNotEmpty()) {
-                        handler.postDelayed(longPressRunnable, 340L)
-                    }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                // Fast two-thumb typing: commit the previous finger's key immediately when the second thumb lands.
+                val prevKey = pressedKey
+                if (prevKey != null &&
+                    prevKey.spec.action != KeyAction.BACKSPACE &&
+                    longPressChoices.isEmpty()
+                ) {
+                    cancelTimers()
+                    pressedKey = null
+                    listener?.onKeyTap(prevKey.spec, lastActiveX, lastActiveY, geometry)
+                } else if (prevKey != null && prevKey.spec.action == KeyAction.BACKSPACE && !backspaceSwipe.isSwiping && !isBackspaceHold) {
+                    cancelTimers()
+                    backspaceSwipe.reset()
+                    pressedKey = null
+                    listener?.onKeyTap(prevKey.spec, lastActiveX, lastActiveY, geometry)
                 }
-                invalidate()
+                startPointerTouch(event, actionIndex)
                 return true
             }
 
             MotionEvent.ACTION_MOVE -> {
+                val ptrIdx = if (activePointerId != MotionEvent.INVALID_POINTER_ID) {
+                    event.findPointerIndex(activePointerId)
+                } else {
+                    0
+                }
+                if (ptrIdx < 0) return true
+                val x = event.getX(ptrIdx)
+                val y = event.getY(ptrIdx)
+                lastActiveX = x
+                lastActiveY = y
+
                 val key = pressedKey
                 if (key != null && key.spec.action == KeyAction.BACKSPACE) {
                     val newCount = backspaceSwipe.onTouchMove(x)
@@ -555,48 +566,19 @@ class KeyboardCanvasView @JvmOverloads constructor(
                 return true
             }
 
+            MotionEvent.ACTION_POINTER_UP -> {
+                val liftedId = event.getPointerId(actionIndex)
+                if (liftedId == activePointerId) {
+                    finishActivePointerTouch(event.getX(actionIndex), event.getY(actionIndex), event.eventTime)
+                }
+                return true
+            }
+
             MotionEvent.ACTION_UP -> {
-                cancelTimers()
-                val key = pressedKey
-                pressedKey = null
-
-                if (key != null && key.spec.action == KeyAction.BACKSPACE) {
-                    if (backspaceSwipe.isSwiping) {
-                        val count = backspaceSwipe.onTouchUp()
-                        if (count > 0) {
-                            listener?.onBackspaceSwipeCommit(count)
-                        } else if (event.eventTime - downTimeMs < 260L) {
-                            // Don't swallow a quick tap that barely jittered into swipe mode and returned to 0
-                            listener?.onKeyTap(key.spec, x, y, geometry)
-                        } else {
-                            listener?.onBackspaceSwipeCommit(0)
-                        }
-                    } else if (!isBackspaceHold) {
-                        backspaceSwipe.reset()
-                        listener?.onKeyTap(key.spec, x, y, geometry)
-                    } else {
-                        backspaceSwipe.reset()
-                    }
-                    isBackspaceHold = false
-                    invalidate()
-                    return true
+                val liftedId = event.getPointerId(actionIndex)
+                if (liftedId == activePointerId || activePointerId == MotionEvent.INVALID_POINTER_ID) {
+                    finishActivePointerTouch(event.getX(actionIndex), event.getY(actionIndex), event.eventTime)
                 }
-
-                if (longPressChoices.isNotEmpty()) {
-                    val chosen = longPressChoices.getOrNull(selectedLongPressIdx)
-                    longPressChoices = emptyList()
-                    longPressOriginKey = null
-                    if (chosen != null) {
-                        listener?.onLongPressCharacter(chosen)
-                    }
-                    invalidate()
-                    return true
-                }
-
-                if (key != null) {
-                    listener?.onKeyTap(key.spec, x, y, geometry)
-                }
-                invalidate()
                 return true
             }
 
@@ -608,6 +590,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
                 }
                 isBackspaceHold = false
                 pressedKey = null
+                activePointerId = MotionEvent.INVALID_POINTER_ID
                 longPressChoices = emptyList()
                 longPressOriginKey = null
                 invalidate()
@@ -615,6 +598,80 @@ class KeyboardCanvasView @JvmOverloads constructor(
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    private fun startPointerTouch(event: MotionEvent, pointerIndex: Int) {
+        val x = event.getX(pointerIndex)
+        val y = event.getY(pointerIndex)
+        cancelTimers()
+        longPressChoices = emptyList()
+        longPressOriginKey = null
+        isBackspaceHold = false
+        activePointerId = event.getPointerId(pointerIndex)
+        downX = x
+        downY = y
+        lastActiveX = x
+        lastActiveY = y
+        downTimeMs = event.eventTime
+
+        val key = geometry.findKeyAt(x, y)
+        pressedKey = key
+        if (key != null) {
+            val xRatio = if (width > 0) (key.centerX / width.toFloat()).coerceIn(0f, 1f) else 0.5f
+            listener?.onKeyFeedback(key.spec.action, xRatio)
+            if (key.spec.action == KeyAction.BACKSPACE) {
+                val available = listener?.onBackspaceSwipeAvailableChars() ?: 200
+                backspaceSwipe.onTouchDown(x, available)
+                handler.postDelayed(longPressRunnable, 380L)
+            } else if (key.spec.longPressChars.isNotEmpty()) {
+                handler.postDelayed(longPressRunnable, 340L)
+            }
+        }
+        invalidate()
+    }
+
+    private fun finishActivePointerTouch(x: Float, y: Float, eventTime: Long) {
+        cancelTimers()
+        val key = pressedKey
+        pressedKey = null
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+
+        if (key != null && key.spec.action == KeyAction.BACKSPACE) {
+            if (backspaceSwipe.isSwiping) {
+                val count = backspaceSwipe.onTouchUp()
+                if (count > 0) {
+                    listener?.onBackspaceSwipeCommit(count)
+                } else if (eventTime - downTimeMs < 260L) {
+                    listener?.onKeyTap(key.spec, x, y, geometry)
+                } else {
+                    listener?.onBackspaceSwipeCommit(0)
+                }
+            } else if (!isBackspaceHold) {
+                backspaceSwipe.reset()
+                listener?.onKeyTap(key.spec, x, y, geometry)
+            } else {
+                backspaceSwipe.reset()
+            }
+            isBackspaceHold = false
+            invalidate()
+            return
+        }
+
+        if (longPressChoices.isNotEmpty()) {
+            val chosen = longPressChoices.getOrNull(selectedLongPressIdx)
+            longPressChoices = emptyList()
+            longPressOriginKey = null
+            if (chosen != null) {
+                listener?.onLongPressCharacter(chosen)
+            }
+            invalidate()
+            return
+        }
+
+        if (key != null) {
+            listener?.onKeyTap(key.spec, x, y, geometry)
+        }
+        invalidate()
     }
 
     private fun cancelTimers() {
