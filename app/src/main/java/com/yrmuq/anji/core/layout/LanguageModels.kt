@@ -113,33 +113,58 @@ interface LanguagePack {
 }
 
 object LayoutBuilder {
+    // Exact ratios measured from 1080px reference keyboard screenshots
+    const val OUTER_MARGIN_X_RATIO = 18f / 1080f        // 0.0167 * W
+    const val KEY_GAP_X_RATIO = 12f / 1080f             // 0.0111 * W
+    const val ROW_HEIGHT_RATIO = 121.5f / 1080f         // 0.1125 * W
+    const val ROW_GAP_Y_RATIO = 24f / 1080f             // 0.0222 * W
+    const val GRID_HEIGHT_RATIO = ROW_HEIGHT_RATIO * 4f + ROW_GAP_Y_RATIO * 3f // 0.5167 * W
+    const val TOP_BAR_HEIGHT_RATIO = 118f / 1080f       // 0.1093 * W
+    const val TOP_CHIP_SIZE_RATIO = 81f / 1080f         // 0.0750 * W
+    const val KEY_CORNER_RADIUS_RATIO = 14f / 1080f     // 0.0130 * W
+
+    /**
+     * Computes exact pixel bounds for each key (already excluding outer margins and inter-key gaps),
+     * matching the reference keyboard proportions identically across all screen widths and densities.
+     */
     fun computeGeometry(
         rows: List<List<KeySpec>>,
         totalWidth: Float,
         totalHeight: Float,
-        horizontalPadding: Float = 0f,
-        verticalPadding: Float = 0f,
     ): LayoutGeometry {
         if (rows.isEmpty() || totalWidth <= 0f || totalHeight <= 0f) {
             return LayoutGeometry(totalWidth, totalHeight, emptyList())
         }
-        val usableWidth = (totalWidth - horizontalPadding * 2f).coerceAtLeast(1f)
-        val usableHeight = (totalHeight - verticalPadding * 2f).coerceAtLeast(1f)
-        val rowHeight = usableHeight / rows.size
+        val outerMarginX = totalWidth * OUTER_MARGIN_X_RATIO
+        val keyGapX = totalWidth * KEY_GAP_X_RATIO
+        val usableWidth = (totalWidth - outerMarginX * 2f).coerceAtLeast(1f)
+
+        val rowCount = rows.size
+        val rowGapY = totalHeight * (ROW_GAP_Y_RATIO / GRID_HEIGHT_RATIO)
+        val keyHeight = ((totalHeight - rowGapY * (rowCount - 1)) / rowCount).coerceAtLeast(1f)
+
+        // Standard 10-column letter key width (used to compute exact centered indent for 9-key row)
+        val tenKeyWidth = (usableWidth - keyGapX * 9f) / 10f
         val result = ArrayList<KeyBounds>(40)
 
         rows.forEachIndexed { rowIdx, row ->
-            // Center 9-key QWERTY middle row with 0.5-key side indents so every letter keeps identical width.
+            val top = rowIdx * (keyHeight + rowGapY)
+            val bottom = top + keyHeight
             val isCenteredNineLetterRow = row.size == 9 && row.all { it.action == KeyAction.CHARACTER }
-            val sideInsetRatio = if (isCenteredNineLetterRow) 0.5f else 0f
-            val totalWeight = row.sumOf { it.weight.toDouble() }.toFloat().coerceAtLeast(1f) + sideInsetRatio * 2f
-            var cursorX = horizontalPadding + usableWidth * (sideInsetRatio / totalWeight)
-            val top = verticalPadding + rowIdx * rowHeight
-            val bottom = top + rowHeight
+
+            val rowMarginX = if (isCenteredNineLetterRow) {
+                outerMarginX + (tenKeyWidth + keyGapX) * 0.5f
+            } else {
+                outerMarginX
+            }
+            val rowUsableWidth = (totalWidth - rowMarginX * 2f - keyGapX * (row.size - 1)).coerceAtLeast(1f)
+            val totalWeight = row.sumOf { it.weight.toDouble() }.toFloat().coerceAtLeast(1f)
+            var cursorX = rowMarginX
+
             for (spec in row) {
-                val keyW = usableWidth * (spec.weight / totalWeight)
+                val keyW = rowUsableWidth * (spec.weight / totalWeight)
                 result.add(KeyBounds(spec, cursorX, top, cursorX + keyW, bottom))
-                cursorX += keyW
+                cursorX += keyW + keyGapX
             }
         }
         return LayoutGeometry(totalWidth, totalHeight, result)
@@ -154,18 +179,18 @@ object LayoutBuilder {
             KeySpec(")", longPressChars = listOf("]", "}", ">")), KeySpec("/"),
         ),
         listOf(
-            KeySpec("=\\<", action = KeyAction.SYMBOLS_MORE, weight = 1.45f),
+            KeySpec("=\\<", action = KeyAction.SYMBOLS_MORE, weight = 1.564f),
             KeySpec("*"), KeySpec("\"", longPressChars = listOf("«", "»")),
             KeySpec("'"), KeySpec(":"), KeySpec(";"), KeySpec("!"), KeySpec("?"),
-            KeySpec("⌫", action = KeyAction.BACKSPACE, weight = 1.45f),
+            KeySpec("⌫", action = KeyAction.BACKSPACE, weight = 1.564f),
         ),
         listOf(
-            KeySpec("АБВ", action = KeyAction.LETTERS, weight = 1.45f),
-            KeySpec(",", weight = 0.95f),
-            KeySpec(langLabel, action = KeyAction.LANGUAGE_SWITCH, weight = 0.95f),
-            KeySpec(" ", action = KeyAction.SPACE, weight = 4.25f),
-            KeySpec(".", weight = 0.95f, longPressChars = listOf("...", "!", "?")),
-            KeySpec("↵", action = KeyAction.ENTER, weight = 1.45f),
+            KeySpec("АБВ", action = KeyAction.LETTERS, weight = 1.564f),
+            KeySpec(",", weight = 1.0f),
+            KeySpec(langLabel, action = KeyAction.LANGUAGE_SWITCH, weight = 1.0f),
+            KeySpec(" ", action = KeyAction.SPACE, weight = 4.372f),
+            KeySpec(".", weight = 1.0f, longPressChars = listOf("...", "!", "?")),
+            KeySpec("↵", action = KeyAction.ENTER, weight = 1.564f),
         ),
     )
 
@@ -173,18 +198,18 @@ object LayoutBuilder {
         listOf("~", "`", "|", "•", "√", "π", "÷", "×", "§", "Δ").map { KeySpec(it) },
         listOf("£", "¢", "€", "¥", "^", "°", "=", "{", "}", "\\").map { KeySpec(it) },
         listOf(
-            KeySpec("?123", action = KeyAction.SYMBOLS, weight = 1.45f),
+            KeySpec("?123", action = KeyAction.SYMBOLS, weight = 1.564f),
             KeySpec("%"), KeySpec("©"), KeySpec("®"), KeySpec("™"),
             KeySpec("✓"), KeySpec("["), KeySpec("]"),
-            KeySpec("⌫", action = KeyAction.BACKSPACE, weight = 1.45f),
+            KeySpec("⌫", action = KeyAction.BACKSPACE, weight = 1.564f),
         ),
         listOf(
-            KeySpec("АБВ", action = KeyAction.LETTERS, weight = 1.45f),
-            KeySpec("<", weight = 0.95f),
-            KeySpec(langLabel, action = KeyAction.LANGUAGE_SWITCH, weight = 0.95f),
-            KeySpec(" ", action = KeyAction.SPACE, weight = 4.25f),
-            KeySpec(">", weight = 0.95f),
-            KeySpec("↵", action = KeyAction.ENTER, weight = 1.45f),
+            KeySpec("АБВ", action = KeyAction.LETTERS, weight = 1.564f),
+            KeySpec("<", weight = 1.0f),
+            KeySpec(langLabel, action = KeyAction.LANGUAGE_SWITCH, weight = 1.0f),
+            KeySpec(" ", action = KeyAction.SPACE, weight = 4.372f),
+            KeySpec(">", weight = 1.0f),
+            KeySpec("↵", action = KeyAction.ENTER, weight = 1.564f),
         ),
     )
 }
@@ -222,7 +247,7 @@ object RussianLanguagePack : LanguagePack {
             KeySpec("э"),
         ),
         listOf(
-            KeySpec("⇧", action = KeyAction.SHIFT, weight = 1.45f),
+            KeySpec("⇧", action = KeyAction.SHIFT, weight = 1.579f),
             KeySpec("я"),
             KeySpec("ч"),
             KeySpec("с"),
@@ -232,15 +257,15 @@ object RussianLanguagePack : LanguagePack {
             KeySpec("ь", longPressChars = listOf("ъ")),
             KeySpec("б"),
             KeySpec("ю"),
-            KeySpec("⌫", action = KeyAction.BACKSPACE, weight = 1.45f),
+            KeySpec("⌫", action = KeyAction.BACKSPACE, weight = 1.579f),
         ),
         listOf(
-            KeySpec("?123", action = KeyAction.SYMBOLS, weight = 1.45f),
-            KeySpec(",", weight = 0.95f, longPressChars = listOf(";", ":", "—")),
-            KeySpec("EN", action = KeyAction.LANGUAGE_SWITCH, weight = 0.95f),
-            KeySpec(" ", action = KeyAction.SPACE, weight = 4.25f),
-            KeySpec(".", weight = 0.95f, longPressChars = listOf("?", "!", "…", "-")),
-            KeySpec("↵", action = KeyAction.ENTER, weight = 1.45f),
+            KeySpec("?123", action = KeyAction.SYMBOLS, weight = 1.564f),
+            KeySpec(",", weight = 1.0f, longPressChars = listOf(";", ":", "—")),
+            KeySpec("EN", action = KeyAction.LANGUAGE_SWITCH, weight = 1.0f),
+            KeySpec(" ", action = KeyAction.SPACE, weight = 4.372f),
+            KeySpec(".", weight = 1.0f, longPressChars = listOf("?", "!", "…", "-")),
+            KeySpec("↵", action = KeyAction.ENTER, weight = 1.564f),
         ),
     )
 
@@ -283,7 +308,7 @@ object EnglishLanguagePack : LanguagePack {
             KeySpec("l"),
         ),
         listOf(
-            KeySpec("⇧", action = KeyAction.SHIFT, weight = 1.5f),
+            KeySpec("⇧", action = KeyAction.SHIFT, weight = 1.564f),
             KeySpec("z"),
             KeySpec("x"),
             KeySpec("c", longPressChars = listOf("ç")),
@@ -291,15 +316,15 @@ object EnglishLanguagePack : LanguagePack {
             KeySpec("b"),
             KeySpec("n", longPressChars = listOf("ñ")),
             KeySpec("m"),
-            KeySpec("⌫", action = KeyAction.BACKSPACE, weight = 1.5f),
+            KeySpec("⌫", action = KeyAction.BACKSPACE, weight = 1.564f),
         ),
         listOf(
-            KeySpec("?123", action = KeyAction.SYMBOLS, weight = 1.45f),
-            KeySpec(",", weight = 0.95f, longPressChars = listOf(";", ":", "'")),
-            KeySpec("RU", action = KeyAction.LANGUAGE_SWITCH, weight = 0.95f),
-            KeySpec(" ", action = KeyAction.SPACE, weight = 4.25f),
-            KeySpec(".", weight = 0.95f, longPressChars = listOf("?", "!", "…", "-")),
-            KeySpec("↵", action = KeyAction.ENTER, weight = 1.45f),
+            KeySpec("?123", action = KeyAction.SYMBOLS, weight = 1.564f),
+            KeySpec(",", weight = 1.0f, longPressChars = listOf(";", ":", "'")),
+            KeySpec("RU", action = KeyAction.LANGUAGE_SWITCH, weight = 1.0f),
+            KeySpec(" ", action = KeyAction.SPACE, weight = 4.372f),
+            KeySpec(".", weight = 1.0f, longPressChars = listOf("?", "!", "…", "-")),
+            KeySpec("↵", action = KeyAction.ENTER, weight = 1.564f),
         ),
     )
 

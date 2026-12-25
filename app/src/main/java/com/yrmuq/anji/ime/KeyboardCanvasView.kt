@@ -147,6 +147,13 @@ class KeyboardCanvasView @JvmOverloads constructor(
             field = value
             invalidate()
         }
+    var heightScale: Float = 1.0f
+        set(value) {
+            if (field != value) {
+                field = value
+                requestLayout()
+            }
+        }
     var showKeyPopup: Boolean = true
 
     private var rows: List<List<KeySpec>> = emptyList()
@@ -223,20 +230,23 @@ class KeyboardCanvasView @JvmOverloads constructor(
         invalidate()
     }
 
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val measuredW = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
+        // Scale keyboard grid height directly from screen width using exact reference ratio (0.5167 * W).
+        val desiredH = (measuredW * LayoutBuilder.GRID_HEIGHT_RATIO * heightScale).toInt().coerceAtLeast(1)
+        setMeasuredDimension(measuredW, desiredH)
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         recomputeGeometry()
     }
 
     private fun recomputeGeometry() {
-        val hPad = 4f * density
-        val vPad = 3f * density
         geometry = LayoutBuilder.computeGeometry(
             rows = rows,
             totalWidth = width.toFloat(),
             totalHeight = height.toFloat(),
-            horizontalPadding = hPad,
-            verticalPadding = vPad,
         )
     }
 
@@ -245,9 +255,8 @@ class KeyboardCanvasView @JvmOverloads constructor(
         bgPaint.color = palette.background
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
 
-        val keyInsetX = 2.4f * density
-        val keyInsetY = 4.6f * density
-        val cornerRadius = 8f * density
+        val w = width.toFloat().coerceAtLeast(1f)
+        val cornerRadius = w * LayoutBuilder.KEY_CORNER_RADIUS_RATIO
 
         for (kb in geometry.keys) {
             val isPressed = pressedKey == kb
@@ -262,24 +271,20 @@ class KeyboardCanvasView @JvmOverloads constructor(
                 else -> palette.keyNormal
             }
 
-            rectF.set(
-                kb.left + keyInsetX,
-                kb.top + keyInsetY,
-                kb.right - keyInsetX,
-                kb.bottom - keyInsetY,
-            )
+            // KeyBounds already account for exact outer margins and inter-key gaps.
+            rectF.set(kb.left, kb.top, kb.right, kb.bottom)
             canvas.drawRoundRect(rectF, cornerRadius, cornerRadius, keyPaint)
 
             val cx = rectF.centerX()
             val cy = rectF.centerY()
             when (kb.spec.action) {
-                KeyAction.SHIFT -> drawShiftIcon(canvas, cx, cy)
-                KeyAction.BACKSPACE -> drawBackspaceIcon(canvas, cx, cy, palette.keyText)
-                KeyAction.LANGUAGE_SWITCH -> drawGlobeIcon(canvas, cx, cy, palette.keyText)
-                KeyAction.ENTER -> drawEnterIcon(canvas, cx, cy, palette.keyAccentContent)
+                KeyAction.SHIFT -> drawShiftIcon(canvas, cx, cy, w)
+                KeyAction.BACKSPACE -> drawBackspaceIcon(canvas, cx, cy, w, palette.keyText)
+                KeyAction.LANGUAGE_SWITCH -> drawGlobeIcon(canvas, cx, cy, w, palette.keyText)
+                KeyAction.ENTER -> drawEnterIcon(canvas, cx, cy, w, palette.keyAccentContent)
                 KeyAction.SPACE -> {
                     textPaint.color = palette.keyHintText
-                    textPaint.textSize = 14f * density
+                    textPaint.textSize = w * 0.0365f
                     textPaint.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
                     val ty = cy - (textPaint.descent() + textPaint.ascent()) * 0.5f
                     canvas.drawText(spaceLanguageLabel, cx, ty, textPaint)
@@ -288,9 +293,9 @@ class KeyboardCanvasView @JvmOverloads constructor(
                     val label = displayLabelFor(kb.spec)
                     textPaint.color = palette.keyText
                     textPaint.textSize = when {
-                        label.length > 2 -> 15f * density
-                        isBottomPunct -> 23f * density
-                        else -> 22.5f * density
+                        label.length > 2 -> w * 0.0375f
+                        isBottomPunct -> w * 0.059f
+                        else -> w * 0.059f
                     }
                     textPaint.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
                     val ty = cy - (textPaint.descent() + textPaint.ascent()) * 0.5f
@@ -306,59 +311,59 @@ class KeyboardCanvasView @JvmOverloads constructor(
         }
     }
 
-    private fun drawShiftIcon(canvas: Canvas, cx: Float, cy: Float) {
+    private fun drawShiftIcon(canvas: Canvas, cx: Float, cy: Float, w: Float) {
         val color = if (shiftState != ShiftState.OFF) palette.keyAccentContent else palette.keyText
-        val s = 9.5f * density
+        val s = w * 0.0255f
         iconPath.reset()
-        iconPath.moveTo(cx, cy - s * 0.95f)
-        iconPath.lineTo(cx + s * 0.95f, cy + s * 0.05f)
-        iconPath.lineTo(cx + s * 0.42f, cy + s * 0.05f)
-        iconPath.lineTo(cx + s * 0.42f, cy + s * 0.78f)
-        iconPath.lineTo(cx - s * 0.42f, cy + s * 0.78f)
-        iconPath.lineTo(cx - s * 0.42f, cy + s * 0.05f)
-        iconPath.lineTo(cx - s * 0.95f, cy + s * 0.05f)
+        iconPath.moveTo(cx, cy - s * 0.92f)
+        iconPath.lineTo(cx + s * 0.98f, cy + s * 0.08f)
+        iconPath.lineTo(cx + s * 0.44f, cy + s * 0.08f)
+        iconPath.lineTo(cx + s * 0.44f, cy + s * 0.80f)
+        iconPath.lineTo(cx - s * 0.44f, cy + s * 0.80f)
+        iconPath.lineTo(cx - s * 0.44f, cy + s * 0.08f)
+        iconPath.lineTo(cx - s * 0.98f, cy + s * 0.08f)
         iconPath.close()
 
         if (shiftState == ShiftState.OFF) {
             iconStrokePaint.color = color
-            iconStrokePaint.strokeWidth = 2.0f * density
+            iconStrokePaint.strokeWidth = w * 0.0052f
             canvas.drawPath(iconPath, iconStrokePaint)
         } else {
             iconFillPaint.color = color
             canvas.drawPath(iconPath, iconFillPaint)
             if (shiftState == ShiftState.CAPS_LOCK) {
                 iconStrokePaint.color = color
-                iconStrokePaint.strokeWidth = 2.1f * density
-                canvas.drawLine(cx - s * 0.52f, cy + s * 1.15f, cx + s * 0.52f, cy + s * 1.15f, iconStrokePaint)
+                iconStrokePaint.strokeWidth = w * 0.0055f
+                canvas.drawLine(cx - s * 0.55f, cy + s * 1.16f, cx + s * 0.55f, cy + s * 1.16f, iconStrokePaint)
             }
         }
     }
 
-    private fun drawBackspaceIcon(canvas: Canvas, cx: Float, cy: Float, color: Int) {
-        val w = 11.5f * density
-        val h = 7.8f * density
+    private fun drawBackspaceIcon(canvas: Canvas, cx: Float, cy: Float, w: Float, color: Int) {
+        val bw = w * 0.0305f
+        val bh = w * 0.0205f
         iconStrokePaint.color = color
-        iconStrokePaint.strokeWidth = 1.9f * density
+        iconStrokePaint.strokeWidth = w * 0.0048f
 
         iconPath.reset()
-        iconPath.moveTo(cx - w, cy)
-        iconPath.lineTo(cx - w * 0.42f, cy - h)
-        iconPath.lineTo(cx + w * 0.92f, cy - h)
-        iconPath.lineTo(cx + w * 0.92f, cy + h)
-        iconPath.lineTo(cx - w * 0.42f, cy + h)
+        iconPath.moveTo(cx - bw, cy)
+        iconPath.lineTo(cx - bw * 0.42f, cy - bh)
+        iconPath.lineTo(cx + bw * 0.92f, cy - bh)
+        iconPath.lineTo(cx + bw * 0.92f, cy + bh)
+        iconPath.lineTo(cx - bw * 0.42f, cy + bh)
         iconPath.close()
         canvas.drawPath(iconPath, iconStrokePaint)
 
-        val xOff = w * 0.22f
-        val xr = 3.6f * density
+        val xOff = bw * 0.22f
+        val xr = w * 0.0096f
         canvas.drawLine(cx + xOff - xr, cy - xr, cx + xOff + xr, cy + xr, iconStrokePaint)
         canvas.drawLine(cx + xOff + xr, cy - xr, cx + xOff - xr, cy + xr, iconStrokePaint)
     }
 
-    private fun drawGlobeIcon(canvas: Canvas, cx: Float, cy: Float, color: Int) {
-        val r = 9.5f * density
+    private fun drawGlobeIcon(canvas: Canvas, cx: Float, cy: Float, w: Float, color: Int) {
+        val r = w * 0.0255f
         iconStrokePaint.color = color
-        iconStrokePaint.strokeWidth = 1.7f * density
+        iconStrokePaint.strokeWidth = w * 0.0044f
         canvas.drawCircle(cx, cy, r, iconStrokePaint)
         rectF.set(cx - r * 0.48f, cy - r, cx + r * 0.48f, cy + r)
         canvas.drawOval(rectF, iconStrokePaint)
@@ -367,21 +372,21 @@ class KeyboardCanvasView @JvmOverloads constructor(
         canvas.drawLine(cx - r * 0.85f, cy + r * 0.45f, cx + r * 0.85f, cy + r * 0.45f, iconStrokePaint)
     }
 
-    private fun drawEnterIcon(canvas: Canvas, cx: Float, cy: Float, color: Int) {
-        val w = 9.5f * density
-        val h = 6.2f * density
+    private fun drawEnterIcon(canvas: Canvas, cx: Float, cy: Float, w: Float, color: Int) {
+        val ew = w * 0.0245f
+        val eh = w * 0.0155f
         iconStrokePaint.color = color
-        iconStrokePaint.strokeWidth = 2.1f * density
+        iconStrokePaint.strokeWidth = w * 0.0052f
 
         iconPath.reset()
-        iconPath.moveTo(cx + w * 0.85f, cy - h * 0.7f)
-        iconPath.lineTo(cx + w * 0.85f, cy + h * 0.35f)
-        iconPath.lineTo(cx - w * 0.85f, cy + h * 0.35f)
+        iconPath.moveTo(cx + ew * 0.85f, cy - eh * 0.72f)
+        iconPath.lineTo(cx + ew * 0.85f, cy + eh * 0.32f)
+        iconPath.lineTo(cx - ew * 0.85f, cy + eh * 0.32f)
         canvas.drawPath(iconPath, iconStrokePaint)
 
-        val ah = 4.2f * density
-        canvas.drawLine(cx - w * 0.85f, cy + h * 0.35f, cx - w * 0.85f + ah, cy + h * 0.35f - ah, iconStrokePaint)
-        canvas.drawLine(cx - w * 0.85f, cy + h * 0.35f, cx - w * 0.85f + ah, cy + h * 0.35f + ah, iconStrokePaint)
+        val ah = w * 0.0112f
+        canvas.drawLine(cx - ew * 0.85f, cy + eh * 0.32f, cx - ew * 0.85f + ah, cy + eh * 0.32f - ah, iconStrokePaint)
+        canvas.drawLine(cx - ew * 0.85f, cy + eh * 0.32f, cx - ew * 0.85f + ah, cy + eh * 0.32f + ah, iconStrokePaint)
     }
 
     private fun drawKeyPreviewPopup(canvas: Canvas, kb: KeyBounds) {

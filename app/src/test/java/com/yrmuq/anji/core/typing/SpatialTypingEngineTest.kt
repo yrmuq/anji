@@ -27,10 +27,10 @@ class SpatialTypingEngineTest {
     }
 
     private fun ruGeometry(): LayoutGeometry =
-        LayoutBuilder.computeGeometry(RussianLanguagePack.letterRows, 1080f, 700f)
+        LayoutBuilder.computeGeometry(RussianLanguagePack.letterRows, 1080f, 1080f * LayoutBuilder.GRID_HEIGHT_RATIO)
 
     private fun enGeometry(): LayoutGeometry =
-        LayoutBuilder.computeGeometry(EnglishLanguagePack.letterRows, 1080f, 700f)
+        LayoutBuilder.computeGeometry(EnglishLanguagePack.letterRows, 1080f, 1080f * LayoutBuilder.GRID_HEIGHT_RATIO)
 
     private fun tapFor(geometry: LayoutGeometry, ch: Char, dxRatio: Float = 0f, dyRatio: Float = 0f): TouchSample {
         val b = geometry.keyForChar(ch) ?: error("Missing key $ch")
@@ -155,19 +155,50 @@ class SpatialTypingEngineTest {
         val q = geom.keyForChar('q')!!
         val a = geom.keyForChar('a')!!
         val l = geom.keyForChar('l')!!
+        assertEquals(93.6f, q.width, 1.0f)
         assertEquals(q.width, a.width, 0.5f)
         assertEquals(q.width, l.width, 0.5f)
-        assertEquals(q.width * 0.5f, a.left, 1.0f)
-        assertEquals(1080f - q.width * 0.5f, l.right, 1.0f)
+        assertEquals(70.8f, a.left, 1.0f)
+        assertEquals(1080f - 70.8f, l.right, 1.0f)
     }
 
     @Test
-    fun russianAndEnglishBottomRowsShareIdenticalGeometry() {
-        val ru = ruGeometry().keys.takeLast(6)
-        val en = enGeometry().keys.takeLast(6)
-        for (i in ru.indices) {
-            assertEquals("Bottom key $i left mismatch", ru[i].left, en[i].left, 0.5f)
-            assertEquals("Bottom key $i right mismatch", ru[i].right, en[i].right, 0.5f)
+    fun matchesReference1080pProportionsExactly() {
+        val ru = ruGeometry()
+        val en = enGeometry()
+
+        // Total grid height = 558px on 1080px width; each row height = 121.5px; row gap = 24px
+        assertEquals(558f, ru.height, 1.0f)
+        val ruRow1 = ru.keys.subList(0, 11)
+        val ruRow2 = ru.keys.subList(11, 22)
+        val ruRow3 = ru.keys.subList(22, 33)
+        val ruRow4 = ru.keys.subList(33, 39)
+
+        assertEquals(18f, ruRow1.first().left, 0.5f)
+        assertEquals(84f, ruRow1.first().width, 0.5f)
+        assertEquals(121.5f, ruRow1.first().height, 0.5f)
+        assertEquals(12f, ruRow1[1].left - ruRow1[0].right, 0.5f)
+        assertEquals(24f, ruRow2.first().top - ruRow1.first().bottom, 0.5f)
+
+        // Russian Row 3: Shift=120px, 9 letters=76px, Backspace=120px
+        assertEquals(120f, ruRow3.first().width, 1.0f)
+        assertEquals(76f, ruRow3[1].width, 1.0f)
+        assertEquals(120f, ruRow3.last().width, 1.0f)
+
+        // English Row 3: Shift=147px, 7 letters=94px, Backspace=147px
+        val enRow3 = en.keys.subList(19, 28)
+        assertEquals(147f, enRow3.first().width, 1.0f)
+        assertEquals(94f, enRow3[1].width, 1.0f)
+        assertEquals(147f, enRow3.last().width, 1.0f)
+
+        // Bottom Row 4 (identical RU & EN): [147, 94, 94, 411, 94, 147]
+        val expectedBottom = listOf(147f, 94f, 94f, 411f, 94f, 147f)
+        val enRow4 = en.keys.takeLast(6)
+        for (i in expectedBottom.indices) {
+            assertEquals("RU bottom key $i width", expectedBottom[i], ruRow4[i].width, 1.5f)
+            assertEquals("EN bottom key $i width", expectedBottom[i], enRow4[i].width, 1.5f)
+            assertEquals("Bottom key $i left parity", ruRow4[i].left, enRow4[i].left, 0.5f)
+            assertEquals("Bottom key $i right parity", ruRow4[i].right, enRow4[i].right, 0.5f)
         }
         assertEquals("Русский", RussianLanguagePack.displayName)
         assertEquals("English", EnglishLanguagePack.displayName)

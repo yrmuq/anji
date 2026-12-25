@@ -34,6 +34,7 @@ import com.yrmuq.anji.core.layout.KeyAction
 import com.yrmuq.anji.core.layout.KeySpec
 import com.yrmuq.anji.core.layout.LanguagePack
 import com.yrmuq.anji.core.layout.LanguageRegistry
+import com.yrmuq.anji.core.layout.LayoutBuilder
 import com.yrmuq.anji.core.layout.LayoutGeometry
 import com.yrmuq.anji.core.personal.PersonalDictionary
 import com.yrmuq.anji.core.plugin.DeepSeekPlugin
@@ -140,7 +141,13 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     }
 
     override fun onCreateInputView(): View {
-        val d = resources.displayMetrics.density
+        val screenW = resources.displayMetrics.widthPixels.coerceAtLeast(320)
+        val outerMarginPx = (screenW * LayoutBuilder.OUTER_MARGIN_X_RATIO).toInt()
+        val topBarHeightPx = (screenW * LayoutBuilder.TOP_BAR_HEIGHT_RATIO).toInt()
+        val topChipSizePx = (screenW * LayoutBuilder.TOP_CHIP_SIZE_RATIO).toInt()
+        val topPadPx = (screenW * (12f / 1080f)).toInt()
+        val topBottomPadPx = (screenW * (25f / 1080f)).toInt()
+
         rootContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
@@ -153,32 +160,29 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         presetMenuContainer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             visibility = View.GONE
-            setPadding((8 * d).toInt(), (6 * d).toInt(), (8 * d).toInt(), (6 * d).toInt())
+            setPadding(outerMarginPx, topPadPx, outerMarginPx, topPadPx)
         }
         rootContainer.addView(presetMenuContainer)
 
-        // Top suggestion bar: [> settings button] + [3 suggestions / save / undo] + [rightmost AI plugin button]
+        // Top suggestion bar matching exact reference proportions (0.1093 * W tall, 0.0750 * W chips)
         suggestionStrip = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                (48 * d).toInt(),
+                topBarHeightPx,
             )
-            setPadding((6 * d).toInt(), (6 * d).toInt(), (6 * d).toInt(), (4 * d).toInt())
+            setPadding(outerMarginPx, topPadPx, outerMarginPx, topBottomPadPx)
         }
 
         settingsShortcutButton = TextView(this).apply {
             text = "›"
             gravity = Gravity.CENTER
             typeface = Typeface.DEFAULT_BOLD
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, screenW * 0.056f)
             contentDescription = getString(R.string.app_name)
-            layoutParams = LinearLayout.LayoutParams(
-                (36 * d).toInt(),
-                (36 * d).toInt(),
-            ).apply {
-                marginEnd = (6 * d).toInt()
+            layoutParams = LinearLayout.LayoutParams(topChipSizePx, topChipSizePx).apply {
+                marginEnd = (screenW * 0.0111f).toInt()
             }
             setOnClickListener { openAnjiSettings() }
         }
@@ -195,29 +199,32 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             text = deepSeekPlugin.shortBadge
             gravity = Gravity.CENTER
             typeface = Typeface.DEFAULT_BOLD
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setPadding((11 * d).toInt(), (6 * d).toInt(), (11 * d).toInt(), (6 * d).toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, screenW * 0.036f)
+            minWidth = topChipSizePx
+            setPadding((screenW * 0.020f).toInt(), 0, (screenW * 0.020f).toInt(), 0)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-                (36 * d).toInt(),
+                topChipSizePx,
             ).apply {
-                marginStart = (6 * d).toInt()
+                marginStart = (screenW * 0.0111f).toInt()
             }
             setOnClickListener { onPluginButtonClicked() }
         }
         suggestionStrip.addView(pluginButton)
         rootContainer.addView(suggestionStrip)
 
+        // KeyboardCanvasView measures its own height directly from screen width (0.5167 * W * heightScale)
         keyboardView = KeyboardCanvasView(this).apply {
             listener = this@AnjiInputMethodService
+            heightScale = settings.heightMode.heightScale
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                (settings.heightMode.heightDp * d).toInt(),
+                LinearLayout.LayoutParams.WRAP_CONTENT,
             )
         }
         rootContainer.addView(keyboardView)
 
-        // Comfortable bottom spacer so keys never collide with Android's gesture bar, collapse chevron, or system globe.
+        // Dedicated bottom spacer matching reference clearance above Android's gesture nav bar
         bottomGestureSpacer = View(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -228,26 +235,54 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
         ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { _, insets ->
             val navInsets = insets.getInsets(
-                WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.systemGestures()
+                WindowInsetsCompat.Type.navigationBars() or
+                    WindowInsetsCompat.Type.mandatorySystemGestures() or
+                    WindowInsetsCompat.Type.systemGestures()
             )
-            lastBottomInsetPx = navInsets.bottom
-            updateBottomSpacerHeight()
+            if (navInsets.bottom != lastBottomInsetPx) {
+                lastBottomInsetPx = navInsets.bottom
+                updateBottomSpacerHeight()
+            }
             insets
         }
+
+        rootContainer.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                refreshBottomInsetsFromWindow()
+                ViewCompat.requestApplyInsets(v)
+            }
+
+            override fun onViewDetachedFromWindow(v: View) = Unit
+        })
 
         applyThemeAndLayout()
         renderSuggestionBar()
         return rootContainer
     }
 
+    private fun refreshBottomInsetsFromWindow() {
+        val decor = window?.window?.decorView ?: return
+        val rootInsets = ViewCompat.getRootWindowInsets(decor) ?: return
+        val navBottom = rootInsets.getInsets(
+            WindowInsetsCompat.Type.navigationBars() or
+                WindowInsetsCompat.Type.mandatorySystemGestures() or
+                WindowInsetsCompat.Type.systemGestures()
+        ).bottom
+        if (navBottom > 0 && navBottom != lastBottomInsetPx) {
+            lastBottomInsetPx = navBottom
+            updateBottomSpacerHeight()
+        }
+    }
+
     private fun computeBottomSpacerHeightPx(systemBottomInsetPx: Int): Int {
-        val d = resources.displayMetrics.density
-        val extraComfortPx = (14 * d).toInt()
+        val screenW = resources.displayMetrics.widthPixels.coerceAtLeast(320)
+        // Reference screenshot clearance above system nav icons (~0.028 * W) + actual system nav inset
+        val liftAboveNavPx = (screenW * 0.028f).toInt()
         return if (systemBottomInsetPx > 0) {
-            systemBottomInsetPx + extraComfortPx
+            systemBottomInsetPx + liftAboveNavPx
         } else {
-            // Keep a comfortable lift even when the OS places the IME window above the gesture bar.
-            (18 * d).toInt()
+            // Even when IME window sits above the gesture bar, keep comfortable visual clearance
+            liftAboveNavPx
         }
     }
 
@@ -301,11 +336,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         settings = runCatching { preferences.loadSettings() }.getOrDefault(settings)
         activePack = languageRegistry.get(settings.activeLocale)
         if (::keyboardView.isInitialized) {
-            val d = resources.displayMetrics.density
-            keyboardView.layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                (settings.heightMode.heightDp * d).toInt(),
-            )
+            keyboardView.heightScale = settings.heightMode.heightScale
             keyboardView.showKeyPopup = settings.keyPopupEnabled
             applyThemeAndLayout()
             renderSuggestionBar()
@@ -316,10 +347,12 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         if (!::keyboardView.isInitialized) return
         val isNight = isNightModeActive()
         val palette = resolvePalette(isNight)
-        val d = resources.displayMetrics.density
+        val screenW = resources.displayMetrics.widthPixels.coerceAtLeast(320)
+        val cornerRadiusPx = screenW * LayoutBuilder.KEY_CORNER_RADIUS_RATIO
         keyboardView.palette = palette
         keyboardView.shiftState = shiftState
         keyboardView.spaceLanguageLabel = activePack.displayName
+        keyboardView.heightScale = settings.heightMode.heightScale
         keyboardView.showKeyPopup = settings.keyPopupEnabled
         keyboardView.setRows(
             when (activeLayer) {
@@ -333,13 +366,14 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         presetMenuContainer.setBackgroundColor(palette.keyAction)
         if (::bottomGestureSpacer.isInitialized) {
             bottomGestureSpacer.setBackgroundColor(palette.background)
+            refreshBottomInsetsFromWindow()
             updateBottomSpacerHeight()
         }
         if (::settingsShortcutButton.isInitialized) {
             settingsShortcutButton.setTextColor(palette.keyText)
             settingsShortcutButton.background = GradientDrawable().apply {
                 setColor(palette.keyAction)
-                cornerRadius = 8f * d
+                cornerRadius = cornerRadiusPx
             }
         }
         window?.window?.let { win ->

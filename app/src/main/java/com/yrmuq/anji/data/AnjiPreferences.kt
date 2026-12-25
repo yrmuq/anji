@@ -25,10 +25,10 @@ enum class AppLanguageMode {
     RU,
 }
 
-enum class KeyboardHeightMode(val heightDp: Int) {
-    COMPACT(236),
-    NORMAL(266),
-    TALL(298),
+enum class KeyboardHeightMode(val heightScale: Float) {
+    COMPACT(0.90f),
+    NORMAL(1.00f),
+    TALL(1.10f),
 }
 
 data class KeyboardSettings(
