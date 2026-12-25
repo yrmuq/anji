@@ -201,7 +201,22 @@ class SettingsActivity : AppCompatActivity() {
                     WindowInsetsCompat.Type.displayCutout() or
                     WindowInsetsCompat.Type.ime()
             )
+            val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            if (imeVisible) {
+                rootScroll.post {
+                    val focused = currentFocus
+                    if (focused != null) {
+                        val rect = android.graphics.Rect()
+                        focused.getDrawingRect(rect)
+                        rootScroll.offsetDescendantRectToMyCoords(focused, rect)
+                        val visibleHeight = (rootScroll.height - bars.bottom).coerceAtLeast(dp(120))
+                        rootScroll.smoothScrollTo(0, (rect.bottom - visibleHeight + dp(24)).coerceAtLeast(0))
+                    } else {
+                        rootScroll.fullScroll(View.FOCUS_DOWN)
+                    }
+                }
+            }
             insets
         }
 
@@ -639,6 +654,10 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun buildPersonalDictionaryCard(): View = makeCard(getString(R.string.section_personal_dict)) { box ->
+        box.addView(makeSwitchRow(getString(R.string.label_auto_learn_words), settings.autoLearnWords) { checked ->
+            updateSettings { it.copy(autoLearnWords = checked) }
+        })
+
         personalSearchInput = EditText(this).apply {
             hint = getString(R.string.hint_search_personal)
             addTextChangedListener(object : TextWatcher {
@@ -667,9 +686,32 @@ class SettingsActivity : AppCompatActivity() {
         })
         box.addView(actionRow)
 
+        box.addView(Button(this).apply {
+            text = getString(R.string.btn_clear_personal)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(4); bottomMargin = dp(6) }
+            setOnClickListener { confirmClearPersonalDictionary() }
+        })
+
         personalListContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         box.addView(personalListContainer)
         refreshPersonalList()
+    }
+
+    private fun confirmClearPersonalDictionary() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.btn_clear_personal)
+            .setMessage(R.string.dialog_clear_personal_confirm)
+            .setPositiveButton(R.string.btn_clear_personal) { _, _ ->
+                personalDict.clearAll()
+                runCatching { preferences.savePersonalDictionary(personalDict) }
+                refreshPersonalList()
+                Toast.makeText(this, R.string.toast_personal_cleared, Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     private fun refreshPersonalList() {

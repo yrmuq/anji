@@ -292,13 +292,16 @@ class SpatialBeamDecoder {
     )
 
     companion object {
-        private const val BEAM_WIDTH = 42
+        private const val BEAM_WIDTH = 44
         private const val MAX_EDITS = 2
-        private const val SPATIAL_WEIGHT = 2.65
-        private const val OMISSION_COST = 3.25
-        private const val INSERTION_COST = 3.15
-        private const val TRANSPOSITION_COST = 1.65
-        private const val CASE_EXACT_BONUS = 0.05
+        private const val MAX_LENGTH_DELTA = 2
+        private const val NEIGHBOR_RADIUS_SQ = 2.20 // ~1.48 key-units covers all 8 immediate physical neighbors
+        private const val SPATIAL_NEIGHBOR_WEIGHT = 2.15
+        private const val SPATIAL_FAR_PENALTY = 5.20
+        private const val OMISSION_COST = 2.95
+        private const val INSERTION_COST = 2.85
+        private const val TRANSPOSITION_COST = 1.45
+        private const val CASE_EXACT_BONUS = 0.12
     }
 
     fun decode(
@@ -325,17 +328,19 @@ class SpatialBeamDecoder {
         val bigramBoosts = HashMap<String, Double>()
         if (!previousWord.isNullOrBlank()) {
             dictionary?.predictNextWords(previousWord, 12)?.forEach { (w, weight) ->
-                bigramBoosts[w.lowercase()] = (bigramBoosts[w.lowercase()] ?: 0.0) + 1.4 + ln(weight.toDouble() + 1.0) * 0.45
+                bigramBoosts[w.lowercase()] = (bigramBoosts[w.lowercase()] ?: 0.0) + 1.35 + ln(weight.toDouble() + 1.0) * 0.40
             }
             personalDictionary.predictNextWords(previousWord, loc, 12).forEach { (w, cnt) ->
-                bigramBoosts[w.lowercase()] = (bigramBoosts[w.lowercase()] ?: 0.0) + 1.8 + ln(cnt.toDouble() + 1.0) * 0.55
+                bigramBoosts[w.lowercase()] = (bigramBoosts[w.lowercase()] ?: 0.0) + 1.75 + ln(cnt.toDouble() + 1.0) * 0.50
             }
         }
 
         val candidates = LinkedHashMap<String, SuggestionCandidate>()
         val n = touches.size
+        val minAllowedLen = (n - MAX_LENGTH_DELTA).coerceAtLeast(if (n >= 2) 2 else 1)
+        val maxAllowedLen = n + MAX_LENGTH_DELTA
 
-        // 1. Score trie dictionary via spatial beam search
+        // 1. Score trie dictionary via spatial beam search (strict -2..+2 length corridor & neighbor priority)
         if (dictionary != null) {
             val trieMatches = runSpatialBeam(
                 dictionary = dictionary,
@@ -343,9 +348,12 @@ class SpatialBeamDecoder {
                 adjustedTaps = adjustedTaps,
                 geometry = geometry,
                 bigramBoosts = bigramBoosts,
+                minAllowedLen = minAllowedLen,
+                maxAllowedLen = maxAllowedLen,
             )
             for ((word, score) in trieMatches) {
                 if (word.any { it.isWhitespace() }) continue
+                if (word.length !in minAllowedLen..maxAllowedLen) continue
                 if (personalDictionary.isBlocked(word, loc)) continue
                 val cased = applyCasePattern(word, literalWord)
                 val key = cased.lowercase()
@@ -361,15 +369,15 @@ class SpatialBeamDecoder {
             }
         }
 
-        // 2. Score personal dictionary entries for this locale with spatial + edit distance
+        // 2. Score personal dictionary entries strictly within -2..+2 length corridor
         for (entry in personalDictionary.wordsForLocale(loc)) {
             if (entry.word.any { it.isWhitespace() }) continue
             if (personalDictionary.isBlocked(entry.word, loc)) continue
             val w = entry.word
-            if (abs(w.length - n) > 2 && !w.lowercase().startsWith(literalWord.lowercase())) continue
+            if (w.length !in minAllowedLen..maxAllowedLen) continue
             val cost = spatialWordCost(w, touches, adjustedTaps, geometry)
-            if (cost.isInfinite() || cost > 9.5) continue
-            val freqScore = 3.2 + ln(entry.frequency.toDouble() + 2.0) * 1.15
+            if (cost.isInfinite() || cost > 8.5) continue
+            val freqScore = 2.4 + ln(entry.frequency.toDouble() + 2.0) * 0.65
             val contextBoost = bigramBoosts[w.lowercase()] ?: 0.0
             val score = freqScore + contextBoost - cost
             val cased = if (w.any { it.isUpperCase() }) w else applyCasePattern(w, literalWord)
@@ -389,7 +397,9 @@ class SpatialBeamDecoder {
         val literalInPersonal = personalDictionary.contains(literalWord, loc)
         val literalIsKnown = (literalFreq > 0 && !personalDictionary.isBlocked(literalWord, loc)) || literalInPersonal
 
-        val sorted = candidates.values.sortedByDescending { it.score }
+        val sorted = candidates.values
+            .filter { it.word.length in minAllowedLen..maxAllowedLen && it.word.none { ch -> ch.isWhitespace() } }
+            .sortedByDescending { it.score }
         val top = sorted.firstOrNull()
         val literalCandidate = candidates[literalWord.lowercase()]
 
@@ -400,6 +410,8 @@ class SpatialBeamDecoder {
             literalCandidate = literalCandidate,
             topCandidate = top,
             aggressiveness = aggressiveness,
+            minAllowedLen = minAllowedLen,
+            maxAllowedLen = maxAllowedLen,
         )
 
         // Build final 3-slot suggestion bar (center primary, left/right alternatives)
@@ -438,6 +450,8 @@ class SpatialBeamDecoder {
         adjustedTaps: List<Pair<Float, Float>>,
         geometry: LayoutGeometry,
         bigramBoosts: Map<String, Double>,
+        minAllowedLen: Int,
+        maxAllowedLen: Int,
     ): List<Pair<String, Double>> {
         val totalTaps = touches.size
         val maxAllowedEdits = if (totalTaps <= 2) 1 else MAX_EDITS
@@ -455,9 +469,12 @@ class SpatialBeamDecoder {
 
         fun recordCandidate(word: String, freq: Int, cost: Double, completionPenalty: Double = 0.0) {
             if (freq <= 0 || word.isEmpty() || word.any { it.isWhitespace() }) return
-            val freqScore = ln(freq.toDouble() + 1.0) * 1.12
+            if (word.length !in minAllowedLen..maxAllowedLen) return
+            // Moderate frequency weight so physical key-neighbor similarity always outranks raw popularity.
+            val freqScore = ln(freq.toDouble() + 1.0) * 0.62
             val ctx = bigramBoosts[word.lowercase()] ?: 0.0
-            val totalScore = freqScore + ctx - cost - completionPenalty
+            val lengthDiffPenalty = abs(word.length - totalTaps) * 0.35
+            val totalScore = freqScore + ctx - cost - completionPenalty - lengthDiffPenalty
             val key = word.lowercase()
             val prev = finished[key]
             if (prev == null || totalScore > prev) {
@@ -465,26 +482,28 @@ class SpatialBeamDecoder {
             }
         }
 
-        // Expand beam step-by-step across trie depths
-        val maxSteps = totalTaps + 2
+        // Expand beam step-by-step across trie depths within strict +2 ceiling
+        val maxSteps = totalTaps + MAX_LENGTH_DELTA
         for (step in 0 until maxSteps) {
             if (beam.isEmpty()) break
             val nextBeam = ArrayList<BeamState>(BEAM_WIDTH * 3)
 
             for (state in beam) {
-                // Already consumed all taps: allow completion of short suffix or exact match
+                if (state.matchedText.length > maxAllowedLen) continue
+
+                // Already consumed all taps: allow exact match or up to +2 char completion
                 if (state.consumedTaps >= totalTaps) {
                     if (state.terminalFreq > 0) {
                         recordCandidate(state.matchedText, state.terminalFreq, state.spatialCost)
                     }
-                    // Also allow 1-level completion for fast prefix predictions
-                    if (state.groupRef >= 0 && state.editsUsed == 0 && state.matchedText.length <= totalTaps + 5) {
+                    val remainingRoom = maxAllowedLen - state.matchedText.length
+                    if (state.groupRef >= 0 && state.editsUsed == 0 && remainingRoom in 1..MAX_LENGTH_DELTA) {
                         collectBestCompletions(
                             dictionary = dictionary,
                             groupRef = state.groupRef,
                             prefix = state.matchedText,
                             baseCost = state.spatialCost,
-                            maxExtraChars = 6,
+                            maxExtraChars = remainingRoom,
                             out = ::recordCandidate,
                         )
                     }
@@ -494,7 +513,7 @@ class SpatialBeamDecoder {
                 // Insertion (accidental extra tap): skip current tap without advancing trie
                 if (state.editsUsed < maxAllowedEdits && totalTaps >= 3 && state.consumedTaps > 0) {
                     val skipCost = state.spatialCost + INSERTION_COST
-                    if (skipCost < 11.0) {
+                    if (skipCost < 9.5) {
                         nextBeam.add(
                             state.copy(
                                 consumedTaps = state.consumedTaps + 1,
@@ -511,17 +530,17 @@ class SpatialBeamDecoder {
 
                 for (node in children) {
                     val edge = node.text
-                    if (edge.isEmpty()) continue
+                    if (edge.isEmpty() || edge.any { it.isWhitespace() }) continue
+                    if (state.matchedText.length + edge.length > maxAllowedLen) continue
 
                     // Match multi-char or single-char PTNode edge against upcoming taps
                     if (edge.length == 1) {
                         val edgeChar = edge[0].lowercaseChar()
 
-                        // Normal spatial match at tapIdx
+                        // Normal spatial match at tapIdx (strongly favoring immediate physical key neighbors)
                         val distCost = charTapCost(edgeChar, tapIdx, touches, adjustedTaps, geometry)
-                        if (distCost < 6.2) {
+                        if (distCost < 5.0) {
                             val newCost = state.spatialCost + distCost
-                            val newEdits = state.editsUsed + if (distCost > 0.35 && edgeChar != touches[tapIdx].literalChar.lowercaseChar()) 0 else 0
                             val nextConsumed = tapIdx + 1
                             val newWord = state.matchedText + edge
                             if (nextConsumed == totalTaps && node.frequency > 0) {
@@ -533,42 +552,39 @@ class SpatialBeamDecoder {
                                     matchedText = newWord,
                                     consumedTaps = nextConsumed,
                                     spatialCost = newCost,
-                                    editsUsed = newEdits,
+                                    editsUsed = state.editsUsed,
                                     terminalFreq = node.frequency,
                                 )
                             )
                         }
 
-                        // Transposition: match edgeChar against tapIdx + 1, remembering tapIdx for next char
+                        // Transposition: match edgeChar against tapIdx + 1, immediately resolving tapIdx
                         if (state.pendingTransposedTap == -1 && state.editsUsed < maxAllowedEdits && tapIdx + 1 < totalTaps) {
                             val swapDist = charTapCost(edgeChar, tapIdx + 1, touches, adjustedTaps, geometry)
                             if (swapDist < 1.8) {
                                 val swapCost = state.spatialCost + swapDist + TRANSPOSITION_COST
-                                if (swapCost < 10.5) {
-                                    // Immediately resolve second half of transposition from node's children
-                                    if (node.childRef >= 0) {
-                                        for (secondNode in dictionary.readChildren(node.childRef)) {
-                                            if (secondNode.text.length == 1) {
-                                                val secondChar = secondNode.text[0].lowercaseChar()
-                                                val secondDist = charTapCost(secondChar, tapIdx, touches, adjustedTaps, geometry)
-                                                if (secondDist < 1.8) {
-                                                    val combinedCost = swapCost + secondDist
-                                                    val combinedWord = state.matchedText + edge + secondNode.text
-                                                    val nextConsumed = tapIdx + 2
-                                                    if (nextConsumed == totalTaps && secondNode.frequency > 0) {
-                                                        recordCandidate(combinedWord, secondNode.frequency, combinedCost)
-                                                    }
-                                                    nextBeam.add(
-                                                        BeamState(
-                                                            groupRef = secondNode.childRef,
-                                                            matchedText = combinedWord,
-                                                            consumedTaps = nextConsumed,
-                                                            spatialCost = combinedCost,
-                                                            editsUsed = state.editsUsed + 1,
-                                                            terminalFreq = secondNode.frequency,
-                                                        )
-                                                    )
+                                if (swapCost < 9.5 && node.childRef >= 0) {
+                                    for (secondNode in dictionary.readChildren(node.childRef)) {
+                                        if (secondNode.text.length == 1) {
+                                            val secondChar = secondNode.text[0].lowercaseChar()
+                                            val secondDist = charTapCost(secondChar, tapIdx, touches, adjustedTaps, geometry)
+                                            if (secondDist < 1.8) {
+                                                val combinedCost = swapCost + secondDist
+                                                val combinedWord = state.matchedText + edge + secondNode.text
+                                                val nextConsumed = tapIdx + 2
+                                                if (nextConsumed == totalTaps && secondNode.frequency > 0) {
+                                                    recordCandidate(combinedWord, secondNode.frequency, combinedCost)
                                                 }
+                                                nextBeam.add(
+                                                    BeamState(
+                                                        groupRef = secondNode.childRef,
+                                                        matchedText = combinedWord,
+                                                        consumedTaps = nextConsumed,
+                                                        spatialCost = combinedCost,
+                                                        editsUsed = state.editsUsed + 1,
+                                                        terminalFreq = secondNode.frequency,
+                                                    )
+                                                )
                                             }
                                         }
                                     }
@@ -579,7 +595,7 @@ class SpatialBeamDecoder {
                         // Omission (user skipped a letter in the word): advance trie without consuming tap
                         if (state.editsUsed < maxAllowedEdits && totalTaps >= 3 && tapIdx > 0) {
                             val omitCost = state.spatialCost + OMISSION_COST
-                            if (omitCost < 9.5) {
+                            if (omitCost < 9.0) {
                                 nextBeam.add(
                                     BeamState(
                                         groupRef = node.childRef,
@@ -600,8 +616,12 @@ class SpatialBeamDecoder {
                         var viable = true
                         for (k in 0 until matchLen) {
                             val c = charTapCost(edge[k].lowercaseChar(), tapIdx + k, touches, adjustedTaps, geometry)
+                            if (c >= 5.0) {
+                                viable = false
+                                break
+                            }
                             edgeCost += c
-                            if (edgeCost > 8.5) {
+                            if (edgeCost > 8.0) {
                                 viable = false
                                 break
                             }
@@ -625,13 +645,13 @@ class SpatialBeamDecoder {
                                         terminalFreq = node.frequency,
                                     )
                                 )
-                            } else if (extraChars <= 6 && node.frequency > 0 && newCost < 4.0) {
-                                // Prefix completion on compressed leaf
+                            } else if (extraChars in 1..MAX_LENGTH_DELTA && node.frequency > 0 && newCost < 3.6) {
+                                // Strict +2 prefix completion on compressed leaf
                                 recordCandidate(
                                     word = newWord,
                                     freq = node.frequency,
                                     cost = newCost,
-                                    completionPenalty = 1.8 + extraChars * 0.65,
+                                    completionPenalty = 1.4 + extraChars * 0.65,
                                 )
                             }
                         }
@@ -670,17 +690,19 @@ class SpatialBeamDecoder {
         val children = dictionary.readChildren(groupRef)
         var emitted = 0
         for (node in children) {
+            if (node.text.any { it.isWhitespace() }) continue
             val w = prefix + node.text
             val extra = node.text.length
             if (extra > maxExtraChars) continue
             if (node.frequency > 0) {
-                out(w, node.frequency, baseCost, 1.9 + extra * 0.65)
+                out(w, node.frequency, baseCost, 1.4 + extra * 0.65)
                 emitted++
                 if (emitted >= 8) break
             } else if (node.childRef >= 0 && extra < maxExtraChars && emitted < 4) {
                 for (grand in dictionary.readChildren(node.childRef)) {
+                    if (grand.text.any { it.isWhitespace() }) continue
                     if (grand.frequency > 0 && extra + grand.text.length <= maxExtraChars) {
-                        out(w + grand.text, grand.frequency, baseCost, 1.9 + (extra + grand.text.length) * 0.65)
+                        out(w + grand.text, grand.frequency, baseCost, 1.4 + (extra + grand.text.length) * 0.65)
                         emitted++
                         if (emitted >= 8) break
                     }
@@ -699,15 +721,16 @@ class SpatialBeamDecoder {
         val literal = touches[tapIdx].literalChar.lowercaseChar()
         val bounds = geometry.keyForChar(candidateChar)
         if (bounds == null) {
-            return if (candidateChar == literal) 0.0 else 7.5
+            return if (candidateChar == literal) 0.0 else 9.0
         }
         val (ax, ay) = adjustedTaps[tapIdx]
         val dx = (ax - bounds.centerX) / geometry.averageKeyWidth.coerceAtLeast(1f)
         val dy = (ay - bounds.centerY) / geometry.averageKeyHeight.coerceAtLeast(1f)
         val distSq = (dx * dx + dy * dy).toDouble()
         val exactDiscount = if (candidateChar == literal) -CASE_EXACT_BONUS else 0.0
-        val ёDiscount = if ((candidateChar == 'ё' && literal == 'е') || (candidateChar == 'ъ' && literal == 'ь')) 0.18 else 0.0
-        return (distSq * SPATIAL_WEIGHT + exactDiscount + ёDiscount).coerceAtLeast(0.0)
+        val ёDiscount = if ((candidateChar == 'ё' && literal == 'е') || (candidateChar == 'ъ' && literal == 'ь')) 0.16 else 0.0
+        val neighborPenalty = if (candidateChar != literal && distSq > NEIGHBOR_RADIUS_SQ) SPATIAL_FAR_PENALTY else 0.0
+        return (distSq * SPATIAL_NEIGHBOR_WEIGHT + neighborPenalty + exactDiscount + ёDiscount).coerceAtLeast(0.0)
     }
 
     private fun spatialWordCost(
@@ -719,6 +742,7 @@ class SpatialBeamDecoder {
         val wLower = word.lowercase()
         val n = touches.size
         val m = wLower.length
+        if (abs(m - n) > MAX_LENGTH_DELTA) return Double.POSITIVE_INFINITY
         if (m == n) {
             var sum = 0.0
             for (i in 0 until n) {
@@ -727,9 +751,9 @@ class SpatialBeamDecoder {
             return sum
         }
         if (m > n && wLower.startsWith(touches.map { it.literalChar.lowercaseChar() }.joinToString(""))) {
-            return 1.6 + (m - n) * 0.55
+            return 1.3 + (m - n) * 0.65
         }
-        // Simple edit distance fallback for personal dictionary words
+        // Edit distance fallback for personal dictionary words within -2..+2
         val dist = damerauLevenshtein(touches.map { it.literalChar.lowercaseChar() }.joinToString(""), wLower)
         return if (dist <= 2) dist * 2.8 else Double.POSITIVE_INFINITY
     }
@@ -760,10 +784,13 @@ class SpatialBeamDecoder {
         literalCandidate: SuggestionCandidate?,
         topCandidate: SuggestionCandidate?,
         aggressiveness: AutocorrectAggressiveness,
+        minAllowedLen: Int,
+        maxAllowedLen: Int,
     ): String? {
         if (aggressiveness == AutocorrectAggressiveness.OFF) return null
         if (topCandidate == null) return null
         if (topCandidate.word.any { it.isWhitespace() }) return null
+        if (topCandidate.word.length !in minAllowedLen..maxAllowedLen) return null
         if (topCandidate.word.equals(literalWord, ignoreCase = true)) return null
         if (literalWord.length < 2) return null
 
@@ -774,25 +801,25 @@ class SpatialBeamDecoder {
         return when (aggressiveness) {
             AutocorrectAggressiveness.OFF -> null
             AutocorrectAggressiveness.MILD -> {
-                if (!literalIsKnown && topScore > 2.0 && abs(topCandidate.word.length - literalWord.length) <= 1) {
+                if (!literalIsKnown && topScore > 0.3 && abs(topCandidate.word.length - literalWord.length) <= 1) {
                     topCandidate.word
                 } else {
                     null
                 }
             }
             AutocorrectAggressiveness.MEDIUM -> {
-                if (!literalIsKnown && topScore > 0.8 && abs(topCandidate.word.length - literalWord.length) <= 2) {
+                if (!literalIsKnown && topScore > -0.6 && abs(topCandidate.word.length - literalWord.length) <= 2) {
                     topCandidate.word
-                } else if (literalIsKnown && literalFreq < 35 && margin > 2.6 && topCandidate.word.length == literalWord.length) {
+                } else if (literalIsKnown && literalFreq < 35 && margin > 2.2 && topCandidate.word.length == literalWord.length) {
                     topCandidate.word
                 } else {
                     null
                 }
             }
             AutocorrectAggressiveness.MAXIMUM -> {
-                if (!literalIsKnown && topScore > -0.5) {
+                if (!literalIsKnown && topScore > -1.4) {
                     topCandidate.word
-                } else if (literalIsKnown && margin > 1.75 && topCandidate.word.length == literalWord.length) {
+                } else if (literalIsKnown && margin > 1.5 && topCandidate.word.length == literalWord.length) {
                     topCandidate.word
                 } else {
                     null
@@ -840,5 +867,63 @@ class NextWordPredictor {
             .sortedByDescending { it.value }
             .take(limit)
             .map { it.key }
+    }
+}
+
+/**
+ * Checks whether an unknown word is within 1 single-character edit (deletion, transposition,
+ * or common-alphabet substitution/insertion) of a high-frequency word in the base dictionary.
+ * Used to keep typos out of automatic personal-dictionary learning.
+ */
+object CommonWordTypoGuard {
+    fun isOneEditFromCommonWord(
+        word: String,
+        dictionary: TrieDictionary?,
+        locale: String,
+        minFrequency: Int = 75,
+    ): Boolean {
+        if (dictionary == null || word.length < 3 || word.length > 24) return false
+        val lower = word.lowercase()
+        val alphabet = if (locale.equals("ru", ignoreCase = true)) {
+            "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"
+        } else {
+            "abcdefghijklmnopqrstuvwxyz"
+        }
+
+        // 1. Single deletion (user typed an extra letter: "приивет" -> "привет")
+        for (i in lower.indices) {
+            val cand = lower.removeRange(i, i + 1)
+            if (dictionary.lookupFrequency(cand) >= minFrequency) return true
+        }
+        // 2. Adjacent transposition ("првиет" -> "привет")
+        val chars = lower.toCharArray()
+        for (i in 0 until chars.lastIndex) {
+            val tmp = chars[i]
+            chars[i] = chars[i + 1]
+            chars[i + 1] = tmp
+            if (dictionary.lookupFrequency(String(chars)) >= minFrequency) return true
+            chars[i + 1] = chars[i]
+            chars[i] = tmp
+        }
+        // 3. Single substitution ("привкт" -> "привет")
+        for (i in chars.indices) {
+            val orig = chars[i]
+            for (ch in alphabet) {
+                if (ch == orig) continue
+                chars[i] = ch
+                if (dictionary.lookupFrequency(String(chars)) >= minFrequency) return true
+            }
+            chars[i] = orig
+        }
+        // 4. Single insertion (user skipped one letter: "привт" -> "привет")
+        val sb = StringBuilder(lower.length + 1)
+        for (i in 0..lower.length) {
+            for (ch in alphabet) {
+                sb.setLength(0)
+                sb.append(lower, 0, i).append(ch).append(lower, i, lower.length)
+                if (dictionary.lookupFrequency(sb.toString()) >= minFrequency) return true
+            }
+        }
+        return false
     }
 }

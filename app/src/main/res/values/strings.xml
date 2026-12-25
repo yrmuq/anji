@@ -48,6 +48,10 @@
     <string name="toast_touch_reset">Learned tap offsets reset</string>
 
     <string name="section_personal_dict">My Dictionary</string>
+    <string name="label_auto_learn_words">Auto-learn repeated new words (strict)</string>
+    <string name="btn_clear_personal">Clear My Dictionary</string>
+    <string name="dialog_clear_personal_confirm">Remove all saved words from My Dictionary?</string>
+    <string name="toast_personal_cleared">My Dictionary cleared</string>
     <string name="hint_search_personal">Search saved words…</string>
     <string name="btn_add_word">Add</string>
     <string name="btn_export">Export</string>

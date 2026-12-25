@@ -4,10 +4,11 @@
 - Keep backspace swipe-left deletion strictly character-by-character so users can predictably select exact lengths before releasing.
 - Revert an autocorrection on Backspace only when the cursor is flush against the corrected word (if a space/separator trails the word, the first Backspace removes only the separator and the second Backspace reverts the word).
 - Absorb contiguous adjacent word characters left of the cursor up to the first space when resuming typing after partial deletion so suggestions and autocorrection always see the whole word.
-- Never suggest or autocorrect to multi-word candidates containing whitespace when Space was not pressed, and keep the gap beneath Row-3 keys resolving to letters rather than Space.
+- Never suggest or autocorrect to multi-word candidates containing whitespace when Space was not pressed, keep all suggestions and corrections strictly within a `-2..+2` character length window of the typed word, prioritize physically adjacent keyboard neighbors over distant higher-frequency substitutions, and keep the gap beneath Row-3 keys resolving to letters rather than Space.
+- Keep the top bar free of word-suggestion slots: show only the centered `+ word` dictionary-save banner (when typing or after reverting an unknown word), DeepSeek Undo chip, swipe-delete counter, left settings button, and right DeepSeek button; autocorrection runs silently in the background.
 - Keep key-press enlarged character popups disabled/removed; retain only long-press secondary-character strips.
 - Keep the DeepSeek plugin button hidden and execution blocked in password or sensitive fields, and hide it whenever disabled or missing server URL, API key, model, or prompt presets; run immediately for a single preset and show an inline picker for multiple presets.
-- Require two intentional uses, an autocorrect undo, or an explicit one-tap save before promoting an unknown word into the permanent personal dictionary to prevent typo pollution.
+- Keep personal dictionary learning manual-only by default (explicit one-tap `+ word` or settings); never auto-save on Backspace autocorrect revert, and when optional strict auto-learning is enabled require 4 confirmed uses while rejecting fragments (<3 chars) and 1-edit typos of common base-dictionary words.
 
 ## External Compatibility Constraints
 

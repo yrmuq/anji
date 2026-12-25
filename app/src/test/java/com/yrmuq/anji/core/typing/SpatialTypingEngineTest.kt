@@ -1,6 +1,7 @@
 package com.yrmuq.anji.core.typing
 
 import com.yrmuq.anji.core.dict.AospBinaryDict
+import com.yrmuq.anji.core.dict.TextWordlistDict
 import com.yrmuq.anji.core.layout.EnglishLanguagePack
 import com.yrmuq.anji.core.layout.LayoutBuilder
 import com.yrmuq.anji.core.layout.LayoutGeometry
@@ -10,6 +11,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.io.File
 
 class SpatialTypingEngineTest {
@@ -268,5 +270,59 @@ class SpatialTypingEngineTest {
         val gapY = mKey.bottom + 6f
         val resolved = geom.findKeyAt(mKey.centerX, gapY)
         assertEquals("м", resolved?.spec?.output)
+    }
+
+    @Test
+    fun commonWordTypoGuardRejectsOneEditTyposButAllowsGenuineNewWords() {
+        val ruDict = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
+        assertTrue(CommonWordTypoGuard.isOneEditFromCommonWord("привт", ruDict, "ru"))
+        assertTrue(CommonWordTypoGuard.isOneEditFromCommonWord("привкт", ruDict, "ru"))
+        assertTrue(!CommonWordTypoGuard.isOneEditFromCommonWord("анжиклава", ruDict, "ru"))
+    }
+
+    @Test
+    fun enforcesStrictLengthWindowAndPrioritizesPhysicalNeighborKeysOverFrequency() {
+        val geom = ruGeometry()
+        val profile = AdaptiveTouchProfile()
+        val personal = PersonalDictionary()
+
+        // 1. Strict -2..+2 length corridor: 4-letter "клав" must never suggest 10-letter "клавиатура"
+        val ruDict = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
+        val shortRes = decoder.decode(
+            touches = "клав".map { tapFor(geom, it) },
+            literalWord = "клав",
+            locale = "ru",
+            geometry = geom,
+            adaptiveProfile = profile,
+            dictionary = ruDict,
+            personalDictionary = personal,
+            previousWord = null,
+            aggressiveness = AutocorrectAggressiveness.MAXIMUM,
+        )
+        assertTrue(
+            "Every suggestion must stay within -2..+2 length of 'клав': ${shortRes.suggestions.map { it.word }}",
+            shortRes.suggestions.all { it.word.length in 2..6 },
+        )
+
+        // 2. Neighbor key priority beats far-key higher-frequency word:
+        // On RU layout, 'к' is right next to 'е', while 'э' is on the far right edge.
+        // Typed "привкт": "привет" (neighbor 'е'->'к', freq 90) MUST beat "привэт" (far 'э'->'к', freq 255).
+        val customDict = TextWordlistDict.parse(
+            ByteArrayInputStream("привет 90\nпривэт 255\n".toByteArray()),
+            locale = "ru",
+        )
+        val neighborRes = decoder.decode(
+            touches = "привкт".map { tapFor(geom, it) },
+            literalWord = "привкт",
+            locale = "ru",
+            geometry = geom,
+            adaptiveProfile = profile,
+            dictionary = customDict,
+            personalDictionary = personal,
+            previousWord = null,
+            aggressiveness = AutocorrectAggressiveness.MEDIUM,
+        )
+        assertEquals("привет", neighborRes.autocorrectWord)
+        assertEquals("привет", neighborRes.suggestions.first().word)
     }
 }

@@ -45,10 +45,9 @@ import com.yrmuq.anji.core.typing.AdaptiveTouchProfile
 import com.yrmuq.anji.core.typing.AdjacentWordExtractor
 import com.yrmuq.anji.core.typing.AutocorrectUndoTracker
 import com.yrmuq.anji.core.typing.BackspaceUndoAction
+import com.yrmuq.anji.core.typing.CommonWordTypoGuard
 import com.yrmuq.anji.core.typing.LastAutoCorrection
-import com.yrmuq.anji.core.typing.NextWordPredictor
 import com.yrmuq.anji.core.typing.SpatialBeamDecoder
-import com.yrmuq.anji.core.typing.SuggestionCandidate
 import com.yrmuq.anji.core.typing.TouchSample
 import com.yrmuq.anji.data.AnjiPreferences
 import com.yrmuq.anji.data.AppThemeMode
@@ -75,7 +74,6 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     private lateinit var dictionaryRepo: DictionaryRepository
     private val languageRegistry = LanguageRegistry()
     private val decoder = SpatialBeamDecoder()
-    private val nextWordPredictor = NextWordPredictor()
     private lateinit var personalDictionary: PersonalDictionary
     private lateinit var touchProfile: AdaptiveTouchProfile
     private lateinit var deepSeekPlugin: DeepSeekPlugin
@@ -94,9 +92,9 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     private var previousWord: String? = null
     private var lastAutoCorrection: LastAutoCorrection? = null
     private var lastPluginReplacement: LastPluginReplacement? = null
-    private var activeSuggestions: List<SuggestionCandidate> = emptyList()
     private var pendingAutocorrectWord: String? = null
     private var offerSaveWord: String? = null
+    private var revertedUnknownWord: String? = null
     private var swipeBaseCursor: Int = -1
     private var isPluginBusy = false
     private var ignoreSelectionResetUntilMs = 0L
@@ -200,7 +198,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
         suggestionSlotsContainer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
         }
         suggestionStrip.addView(suggestionSlotsContainer)
@@ -320,6 +318,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         resetComposingState(clearPreviousWord = true)
         lastAutoCorrection = null
         lastPluginReplacement = null
+        revertedUnknownWord = null
         hidePresetMenu()
 
         activeLayer = if (isNumericEditor(info)) KeyboardLayer.SYMBOLS else KeyboardLayer.LETTERS
@@ -649,6 +648,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     ) {
         lastAutoCorrection = null
         lastPluginReplacement = null
+        revertedUnknownWord = null
         val text = if (preserveCase || shiftState == ShiftState.OFF) rawOutput else rawOutput.uppercase()
 
         val isWordCharacter = text.length == 1 && activeLayer == KeyboardLayer.LETTERS && activePack.isWordChar(text[0])
@@ -768,13 +768,13 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                         ic.endBatchEdit()
                     }
                     lastAutoCorrection = null
-                    if (!isSensitiveField) {
-                        personalDictionary.observeUnknownWord(
-                            word = action.originalTyped,
-                            locale = action.locale,
-                            fromAutocorrectUndo = true,
-                        )
-                        persistLearningStateAsync()
+                    // Never auto-save reverted words on Backspace: instead offer the one-tap "+ word" banner.
+                    revertedUnknownWord = if (!isSensitiveField && action.originalTyped.length >= 2 &&
+                        !personalDictionary.contains(action.originalTyped, action.locale)
+                    ) {
+                        action.originalTyped
+                    } else {
+                        null
                     }
                     previousWord = action.originalTyped
                     refreshSuggestionsAsync()
@@ -806,6 +806,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         }
 
         markInternalEditWindow()
+        revertedUnknownWord = null
         ic.beginBatchEdit()
         try {
             ic.finishComposingText()
@@ -888,8 +889,9 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                 val known = (dict?.lookupFrequency(committed) ?: 0) > 0 || personalDictionary.contains(committed, loc)
                 if (known) {
                     personalDictionary.recordKnownWordUse(committed, loc)
-                } else {
-                    personalDictionary.observeUnknownWord(committed, loc, fromAutocorrectUndo = false)
+                } else if (settings.autoLearnWords) {
+                    val isTypo = CommonWordTypoGuard.isOneEditFromCommonWord(committed, dict, loc)
+                    personalDictionary.observeUnknownWord(committed, loc, isCloseToCommonWord = isTypo)
                 }
             }
 
@@ -921,14 +923,14 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         if (clearPreviousWord) previousWord = null
     }
 
-    // --- Suggestions & Personal Dictionary ---
+    // --- Background Autocorrect & "+ word" Banner ---
 
     private fun refreshSuggestionsAsync() {
         decodeJob?.cancel()
         if (isSensitiveField) {
-            activeSuggestions = emptyList()
             pendingAutocorrectWord = null
             offerSaveWord = null
+            revertedUnknownWord = null
             renderSuggestionBar()
             return
         }
@@ -942,11 +944,6 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
         decodeJob = scope.launch {
             if (literal.isEmpty()) {
-                val nextWords = withContext(Dispatchers.Default) {
-                    val dict = dictionaryRepo.getDictionary(loc)
-                    nextWordPredictor.predict(prev, loc, dict, personalDictionary, limit = 3)
-                }
-                activeSuggestions = nextWords.map { SuggestionCandidate(it, 1.0) }
                 pendingAutocorrectWord = null
                 offerSaveWord = null
                 renderSuggestionBar()
@@ -967,7 +964,6 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                     aggressiveness = aggressiveness,
                 )
             }
-            activeSuggestions = result.suggestions
             pendingAutocorrectWord = result.autocorrectWord
             offerSaveWord = result.offerSaveWord
             renderSuggestionBar()
@@ -979,9 +975,8 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         val palette = resolvePalette()
         updatePluginButtonVisual(palette)
         suggestionSlotsContainer.removeAllViews()
-        val d = resources.displayMetrics.density
 
-        // 1. If we just replaced text via DeepSeek, show an instant Undo chip on the left
+        // 1. Undo chip right after a DeepSeek replacement
         val undoPlugin = lastPluginReplacement
         if (undoPlugin != null) {
             suggestionSlotsContainer.addView(
@@ -997,9 +992,13 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
         if (isSensitiveField) return
 
-        // 2. One-tap save unknown word chip when typing a word not in dictionary
-        val saveWord = offerSaveWord
-        if (saveWord != null && composingText.isNotEmpty()) {
+        // 2. Centered "+ word" banner only (no word suggestion slots)
+        val saveWord = when {
+            offerSaveWord != null && composingText.isNotEmpty() -> offerSaveWord
+            revertedUnknownWord != null -> revertedUnknownWord
+            else -> null
+        }
+        if (saveWord != null) {
             suggestionSlotsContainer.addView(
                 makeActionChip(
                     label = "+ $saveWord",
@@ -1008,66 +1007,12 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                 ) {
                     personalDictionary.addExplicit(saveWord, activePack.code)
                     offerSaveWord = null
+                    revertedUnknownWord = null
                     persistLearningStateAsync()
                     Toast.makeText(this, getString(R.string.ime_word_saved, saveWord), Toast.LENGTH_SHORT).show()
                     refreshSuggestionsAsync()
                 }
             )
-        }
-
-        // 3. Three suggestion slots with primary candidate in the center and subtle vertical dividers
-        val ordered = orderPrimaryCenter(activeSuggestions)
-        if (ordered.isEmpty() && undoPlugin == null && saveWord == null) {
-            // Keep two subtle structural dividers matching the idle suggestion bar look
-            for (slot in 0 until 3) {
-                suggestionSlotsContainer.addView(
-                    View(this).apply {
-                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
-                    }
-                )
-                if (slot < 2) {
-                    suggestionSlotsContainer.addView(makeSuggestionDivider(palette.divider))
-                }
-            }
-        } else {
-            ordered.forEachIndexed { idx, cand ->
-                val isPrimary = ordered.size == 1 || (ordered.size >= 2 && idx == 1) || (ordered.size == 2 && idx == 0)
-                val tv = TextView(this).apply {
-                    text = cand.word
-                    gravity = Gravity.CENTER
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isPrimary) 15.5f else 14f)
-                    typeface = if (isPrimary) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                    setTextColor(if (isPrimary && pendingAutocorrectWord != null) palette.keyAccent else palette.keyText)
-                    setPadding((8 * d).toInt(), (4 * d).toInt(), (8 * d).toInt(), (4 * d).toInt())
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
-                    setOnClickListener { applySuggestionTap(cand.word) }
-                    setOnLongClickListener {
-                        personalDictionary.removeOrBlock(cand.word, activePack.code, suppressSystemSuggestion = true)
-                        persistLearningStateAsync()
-                        Toast.makeText(
-                            this@AnjiInputMethodService,
-                            getString(R.string.ime_word_removed, cand.word),
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                        refreshSuggestionsAsync()
-                        true
-                    }
-                }
-                suggestionSlotsContainer.addView(tv)
-                if (idx < ordered.lastIndex) {
-                    suggestionSlotsContainer.addView(makeSuggestionDivider(palette.divider))
-                }
-            }
-        }
-    }
-
-    private fun makeSuggestionDivider(color: Int): View {
-        val d = resources.displayMetrics.density
-        return View(this).apply {
-            setBackgroundColor(color)
-            layoutParams = LinearLayout.LayoutParams((1 * d).toInt().coerceAtLeast(1), (18 * d).toInt())
         }
     }
 
@@ -1095,48 +1040,23 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             text = label
             gravity = Gravity.CENTER
             maxLines = 1
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            ellipsize = TextUtils.TruncateAt.END
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(textColor)
-            setPadding((10 * d).toInt(), (4 * d).toInt(), (10 * d).toInt(), (4 * d).toInt())
+            setPadding((14 * d).toInt(), (4 * d).toInt(), (14 * d).toInt(), (4 * d).toInt())
             background = GradientDrawable().apply {
                 setColor(bgColor)
                 cornerRadius = 8f * d
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-                (32 * d).toInt(),
+                (34 * d).toInt(),
             ).apply {
                 marginEnd = (6 * d).toInt()
             }
             setOnClickListener { onClick() }
         }
-    }
-
-    private fun orderPrimaryCenter(list: List<SuggestionCandidate>): List<SuggestionCandidate> {
-        return when (list.size) {
-            0, 1 -> list
-            2 -> listOf(list[1], list[0])
-            else -> listOf(list[1], list[0], list[2])
-        }
-    }
-
-    private fun applySuggestionTap(word: String) {
-        val ic = currentInputConnection ?: return
-        val touchesSnapshot = currentTouches.toList()
-        ic.commitText("$word ", 1)
-        if (!isSensitiveField) {
-            val loc = activePack.code
-            if (touchesSnapshot.size == word.length) {
-                touchProfile.learnFromCommittedWord(loc, word, touchesSnapshot, keyboardView.geometry)
-            }
-            previousWord?.let { prev -> personalDictionary.recordBigram(prev, word, loc) }
-            personalDictionary.recordKnownWordUse(word, loc)
-            previousWord = word
-            persistLearningStateAsync()
-        }
-        resetComposingState(clearPreviousWord = false)
-        refreshSuggestionsAsync()
     }
 
     // --- DeepSeek Plugin ---

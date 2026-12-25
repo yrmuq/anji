@@ -10,19 +10,27 @@ import org.junit.Test
 class PersonalDictionaryTest {
 
     @Test
-    fun protectsAgainstOneOffTyposAndPromotesRepeatedOrUndoneWords() {
+    fun protectsAgainstTyposFragmentsAndRequiresFourConfirmedUses() {
         val dict = PersonalDictionary()
 
-        // Single accidental typo stays pending and does not enter permanent dictionary
-        assertFalse(dict.observeUnknownWord("абвгдопечатка", "ru"))
-        assertFalse(dict.contains("абвгдопечатка", "ru"))
+        // Short fragments (<3 chars) and 1-edit typos of common words are never auto-learned
+        repeat(6) {
+            assertFalse(dict.observeUnknownWord("пр", "ru"))
+            assertFalse(dict.observeUnknownWord("привт", "ru", isCloseToCommonWord = true))
+        }
+        assertFalse(dict.contains("пр", "ru"))
+        assertFalse(dict.contains("привт", "ru"))
 
-        // Second intentional occurrence promotes it automatically
-        assertTrue(dict.observeUnknownWord("абвгдопечатка", "ru"))
-        assertTrue(dict.contains("абвгдопечатка", "ru"))
+        // Valid new word stays pending for first 3 uses and promotes on 4th
+        assertFalse(dict.observeUnknownWord("анжиклава", "ru"))
+        assertFalse(dict.observeUnknownWord("анжиклава", "ru"))
+        assertFalse(dict.observeUnknownWord("анжиклава", "ru"))
+        assertFalse(dict.contains("анжиклава", "ru"))
+        assertTrue(dict.observeUnknownWord("анжиклава", "ru"))
+        assertTrue(dict.contains("анжиклава", "ru"))
 
-        // Autocorrect undo promotes immediately on first occurrence
-        assertTrue(dict.observeUnknownWord("дипсик", "ru", fromAutocorrectUndo = true))
+        // Explicit one-tap save still adds immediately
+        assertTrue(dict.addExplicit("дипсик", "ru"))
         assertTrue(dict.contains("дипсик", "ru"))
     }
 

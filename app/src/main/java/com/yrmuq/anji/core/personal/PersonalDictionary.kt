@@ -13,16 +13,17 @@ data class PersonalWordEntry(
 )
 
 /**
- * Smart personal dictionary with anti-typo protection:
- * - Single unknown words enter a pending queue and do not pollute suggestions.
- * - A word is promoted automatically after 2 intentional uses, on autocorrect undo,
- *   or immediately via one-tap save in the suggestion bar.
+ * Smart personal dictionary with strict anti-typo protection:
+ * - Default mode is manual-only (explicit one-tap `+ word` in suggestion bar or settings).
+ * - Optional strict auto-learning promotes an unknown word only after 4 confirmed uses,
+ *   ignoring short fragments (<3 chars), non-letter noise, and 1-edit typos of common words.
  * - Unwanted words can be removed or suppressed in one gesture.
  */
 class PersonalDictionary {
     companion object {
         const val SCHEMA_VERSION = 1
-        const val PROMOTION_THRESHOLD = 2
+        const val PROMOTION_THRESHOLD = 4
+        const val MIN_AUTO_LEARN_LENGTH = 3
         private const val MAX_PENDING_PER_LOCALE = 200
         private const val MAX_BIGRAMS_PER_PREV = 24
     }
@@ -50,31 +51,32 @@ class PersonalDictionary {
     }
 
     /**
-     * Records an unknown word typed by the user. Returns true if the word was promoted
-     * into the permanent personal dictionary.
+     * Records an unknown word when optional strict auto-learning is enabled.
+     * Never promotes short fragments (<3 chars), non-letter junk, blocked words, or
+     * 1-edit typos of common dictionary words. Returns true only when promoted.
      */
     @Synchronized
     fun observeUnknownWord(
         word: String,
         locale: String,
-        fromAutocorrectUndo: Boolean = false,
+        isCloseToCommonWord: Boolean = false,
         nowMs: Long = System.currentTimeMillis(),
     ): Boolean {
         val clean = normalize(word) ?: return false
-        if (clean.length < 2) return false
+        if (clean.length < MIN_AUTO_LEARN_LENGTH) return false
+        if (!clean.all { it.isLetter() || it == '-' || it == '\'' }) return false
+        if (clean.startsWith('-') || clean.endsWith('-')) return false
+        if (isCloseToCommonWord) return false
+
         val loc = locale.lowercase()
         val key = clean.lowercase()
 
-        if (isBlocked(key, loc) && !fromAutocorrectUndo) return false
+        if (isBlocked(key, loc)) return false
 
         val existing = wordsByLocale[loc]?.get(key)
         if (existing != null) {
             wordsByLocale[loc]!![key] = existing.copy(frequency = (existing.frequency + 1).coerceAtMost(10_000))
             return false
-        }
-
-        if (fromAutocorrectUndo) {
-            return addExplicit(clean, loc, nowMs)
         }
 
         val pending = pendingByLocale.getOrPut(loc) { LinkedHashMap() }

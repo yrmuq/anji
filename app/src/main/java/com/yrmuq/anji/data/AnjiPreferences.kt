@@ -39,6 +39,7 @@ enum class SoundProfile {
 data class KeyboardSettings(
     val activeLocale: String = "ru",
     val aggressiveness: AutocorrectAggressiveness = AutocorrectAggressiveness.MEDIUM,
+    val autoLearnWords: Boolean = false,
     val doubleSpacePeriod: Boolean = true,
     val vibrationEnabled: Boolean = true,
     val vibrationStrength: Int = 55,
@@ -68,6 +69,7 @@ class AnjiPreferences(context: Context) {
 
         private const val KEY_ACTIVE_LOCALE = "active_locale"
         private const val KEY_AGGRESSIVENESS = "aggressiveness"
+        private const val KEY_AUTO_LEARN_WORDS = "auto_learn_words"
         private const val KEY_DOUBLE_SPACE_PERIOD = "double_space_period"
         private const val KEY_VIBRATION = "vibration_enabled"
         private const val KEY_VIBRATION_STRENGTH = "vibration_strength"
@@ -106,6 +108,7 @@ class AnjiPreferences(context: Context) {
                     prefs.getString(KEY_AGGRESSIVENESS, AutocorrectAggressiveness.MEDIUM.name),
                     AutocorrectAggressiveness.MEDIUM,
                 ),
+                autoLearnWords = prefs.getBoolean(KEY_AUTO_LEARN_WORDS, false),
                 doubleSpacePeriod = prefs.getBoolean(KEY_DOUBLE_SPACE_PERIOD, true),
                 vibrationEnabled = prefs.getBoolean(KEY_VIBRATION, true),
                 vibrationStrength = prefs.getInt(KEY_VIBRATION_STRENGTH, 55).coerceIn(0, 100),
@@ -149,6 +152,7 @@ class AnjiPreferences(context: Context) {
             .putInt(KEY_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION)
             .putString(KEY_ACTIVE_LOCALE, settings.activeLocale)
             .putString(KEY_AGGRESSIVENESS, settings.aggressiveness.name)
+            .putBoolean(KEY_AUTO_LEARN_WORDS, settings.autoLearnWords)
             .putBoolean(KEY_DOUBLE_SPACE_PERIOD, settings.doubleSpacePeriod)
             .putBoolean(KEY_VIBRATION, settings.vibrationEnabled)
             .putInt(KEY_VIBRATION_STRENGTH, settings.vibrationStrength.coerceIn(0, 100))
