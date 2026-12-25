@@ -42,6 +42,9 @@ import com.yrmuq.anji.core.plugin.LastPluginReplacement
 import com.yrmuq.anji.core.plugin.PluginTriggerAction
 import com.yrmuq.anji.core.plugin.PromptPreset
 import com.yrmuq.anji.core.typing.AdaptiveTouchProfile
+import com.yrmuq.anji.core.typing.AdjacentWordExtractor
+import com.yrmuq.anji.core.typing.AutocorrectUndoTracker
+import com.yrmuq.anji.core.typing.BackspaceUndoAction
 import com.yrmuq.anji.core.typing.LastAutoCorrection
 import com.yrmuq.anji.core.typing.NextWordPredictor
 import com.yrmuq.anji.core.typing.SpatialBeamDecoder
@@ -76,6 +79,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     private lateinit var personalDictionary: PersonalDictionary
     private lateinit var touchProfile: AdaptiveTouchProfile
     private lateinit var deepSeekPlugin: DeepSeekPlugin
+    private lateinit var soundEngine: KeySoundEngine
 
     private var settings = KeyboardSettings()
     private var activePack: LanguagePack = languageRegistry.get("ru")
@@ -122,6 +126,8 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         personalDictionary = runCatching { preferences.loadPersonalDictionary() }.getOrDefault(PersonalDictionary())
         touchProfile = runCatching { preferences.loadAdaptiveTouchProfile() }.getOrDefault(AdaptiveTouchProfile())
         deepSeekPlugin = DeepSeekPlugin(configProvider = { settings.deepSeek })
+        soundEngine = KeySoundEngine(this)
+        if (settings.soundEnabled) soundEngine.warmUp()
         activePack = languageRegistry.get(settings.activeLocale)
         preferences.registerListener(prefListener)
 
@@ -135,6 +141,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
     override fun onDestroy() {
         preferences.unregisterListener(prefListener)
+        soundEngine.release()
         persistLearningState()
         scope.cancel()
         super.onDestroy()
@@ -314,6 +321,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
         activeLayer = if (isNumericEditor(info)) KeyboardLayer.SYMBOLS else KeyboardLayer.LETTERS
         shiftState = computeAutoShift(info)
+        if (settings.soundEnabled) soundEngine.warmUp()
         applyThemeAndLayout()
         renderSuggestionBar()
     }
@@ -322,6 +330,21 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         super.onFinishInputView(finishingInput)
         resetComposingState(clearPreviousWord = false)
         persistLearningState()
+    }
+
+    override fun onUpdateSelection(
+        oldSelStart: Int,
+        oldSelEnd: Int,
+        newSelStart: Int,
+        newSelEnd: Int,
+        candidatesStart: Int,
+        candidatesEnd: Int,
+    ) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        if (composingText.isNotEmpty() && candidatesStart == -1 && candidatesEnd == -1) {
+            resetComposingState(clearPreviousWord = false)
+            refreshSuggestionsAsync()
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -335,9 +358,11 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     private fun reloadSettings() {
         settings = runCatching { preferences.loadSettings() }.getOrDefault(settings)
         activePack = languageRegistry.get(settings.activeLocale)
+        if (settings.soundEnabled && ::soundEngine.isInitialized) {
+            soundEngine.warmUp()
+        }
         if (::keyboardView.isInitialized) {
             keyboardView.heightScale = settings.heightMode.heightScale
-            keyboardView.showKeyPopup = settings.keyPopupEnabled
             applyThemeAndLayout()
             renderSuggestionBar()
         }
@@ -353,7 +378,6 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         keyboardView.shiftState = shiftState
         keyboardView.spaceLanguageLabel = activePack.displayName
         keyboardView.heightScale = settings.heightMode.heightScale
-        keyboardView.showKeyPopup = settings.keyPopupEnabled
         keyboardView.setRows(
             when (activeLayer) {
                 KeyboardLayer.LETTERS -> activePack.letterRows
@@ -529,8 +553,9 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         renderSuggestionBar()
     }
 
-    override fun onKeyFeedback() {
-        if (settings.vibrationEnabled) {
+    override fun onKeyFeedback(action: KeyAction, keyXRatio: Float) {
+        if (settings.vibrationEnabled && settings.vibrationStrength > 0) {
+            val strength = settings.vibrationStrength.coerceIn(1, 100)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     (getSystemService(VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
@@ -538,13 +563,21 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                     @Suppress("DEPRECATION")
                     getSystemService(VIBRATOR_SERVICE) as? Vibrator
                 }
-                vibrator?.vibrate(VibrationEffect.createOneShot(12L, VibrationEffect.DEFAULT_AMPLITUDE))
+                val durationMs = (7L + (strength * 19L) / 100L).coerceIn(7L, 26L)
+                val amplitude = (25 + (strength * 230) / 100).coerceIn(1, 255)
+                vibrator?.vibrate(VibrationEffect.createOneShot(durationMs, amplitude))
             } else {
                 keyboardView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             }
         }
-        if (settings.soundEnabled) {
-            (getSystemService(AUDIO_SERVICE) as? AudioManager)?.playSoundEffect(AudioManager.FX_KEY_CLICK)
+        if (settings.soundEnabled && settings.soundVolume > 0) {
+            soundEngine.playKeypress(
+                profile = settings.soundProfile,
+                volumePercent = settings.soundVolume,
+                playOverHeadphones = settings.soundPlayOverHeadphones,
+                action = action,
+                keyXRatio = keyXRatio,
+            )
         }
     }
 
@@ -574,6 +607,10 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
         val isWordCharacter = text.length == 1 && activeLayer == KeyboardLayer.LETTERS && activePack.isWordChar(text[0])
         if (isWordCharacter && !isSensitiveField) {
+            // If continuing an existing word (e.g. after partial deletion), absorb all contiguous letters before cursor up to first space.
+            if (composingText.isEmpty()) {
+                absorbAdjacentPrefixIntoComposing(ic)
+            }
             composingText.append(text)
             currentTouches.add(TouchSample(touchX, touchY, text[0]))
             ic.setComposingText(composingText.toString(), 1)
@@ -644,28 +681,40 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     }
 
     private fun handleBackspaceTap(ic: android.view.inputmethod.InputConnection) {
-        // Instant one-tap undo of last autocorrection!
-        val undo = lastAutoCorrection
-        if (composingText.isEmpty() && undo != null) {
-            val expectedSuffix = undo.committedWord + undo.trailingSeparator
-            val before = ic.getTextBeforeCursor(expectedSuffix.length, 0)?.toString().orEmpty()
-            if (before == expectedSuffix) {
-                ic.deleteSurroundingText(expectedSuffix.length, 0)
-                ic.commitText(undo.originalTyped + undo.trailingSeparator, 1)
-                lastAutoCorrection = null
-                if (!isSensitiveField) {
-                    personalDictionary.observeUnknownWord(
-                        word = undo.originalTyped,
-                        locale = undo.locale,
-                        fromAutocorrectUndo = true,
-                    )
-                    persistLearningStateAsync()
+        // Flush-cursor autocorrect revert:
+        // 1st tap removes trailing space/separator so cursor sits flush against the corrected word;
+        // 2nd tap (while flush) reverts the corrected word back to what the user typed.
+        if (composingText.isEmpty() && lastAutoCorrection != null) {
+            val undo = lastAutoCorrection!!
+            val lookback = (undo.committedWord.length + undo.trailingSeparator.length + 4).coerceAtLeast(16)
+            val before = ic.getTextBeforeCursor(lookback, 0)?.toString().orEmpty()
+            when (val action = AutocorrectUndoTracker.resolveBackspace(undo, before)) {
+                is BackspaceUndoAction.DeleteSeparatorOnly -> {
+                    ic.deleteSurroundingText(action.separatorLength, 0)
+                    lastAutoCorrection = action.updatedState
+                    refreshSuggestionsAsync()
+                    return
                 }
-                previousWord = undo.originalTyped
-                refreshSuggestionsAsync()
-                return
+                is BackspaceUndoAction.RevertWord -> {
+                    ic.deleteSurroundingText(action.committedLength, 0)
+                    ic.commitText(action.originalTyped, 1)
+                    lastAutoCorrection = null
+                    if (!isSensitiveField) {
+                        personalDictionary.observeUnknownWord(
+                            word = action.originalTyped,
+                            locale = action.locale,
+                            fromAutocorrectUndo = true,
+                        )
+                        persistLearningStateAsync()
+                    }
+                    previousWord = action.originalTyped
+                    refreshSuggestionsAsync()
+                    return
+                }
+                BackspaceUndoAction.None -> {
+                    lastAutoCorrection = null
+                }
             }
-            lastAutoCorrection = null
         }
 
         if (composingText.isNotEmpty()) {
@@ -686,6 +735,39 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         } else {
             ic.deleteSurroundingText(1, 0)
         }
+        // After deleting inside/at the end of a committed word, re-attach remaining adjacent letters so suggestions track the full word.
+        if (!isSensitiveField && activeLayer == KeyboardLayer.LETTERS) {
+            absorbAdjacentPrefixIntoComposing(ic)
+            refreshSuggestionsAsync()
+        }
+    }
+
+    private fun absorbAdjacentPrefixIntoComposing(ic: android.view.inputmethod.InputConnection) {
+        val before = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
+        if (before.isEmpty()) return
+        val extracted = AdjacentWordExtractor.extract(before) { ch -> activePack.isWordChar(ch) }
+        if (extracted.previousWord != null) {
+            previousWord = extracted.previousWord
+        }
+        val prefix = extracted.currentWordPrefix
+        if (prefix.isEmpty()) return
+
+        ic.deleteSurroundingText(prefix.length, 0)
+        composingText.setLength(0)
+        composingText.append(prefix)
+        currentTouches.clear()
+        val geom = keyboardView.geometry
+        for (ch in prefix) {
+            val bounds = geom.keyForChar(ch)
+            currentTouches.add(
+                TouchSample(
+                    x = bounds?.centerX ?: 0f,
+                    y = bounds?.centerY ?: 0f,
+                    literalChar = ch,
+                )
+            )
+        }
+        ic.setComposingText(prefix, 1)
     }
 
     private fun commitWithAutocorrectIfNeeded(

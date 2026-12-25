@@ -203,4 +203,70 @@ class SpatialTypingEngineTest {
         assertEquals("Русский", RussianLanguagePack.displayName)
         assertEquals("English", EnglishLanguagePack.displayName)
     }
+
+    @Test
+    fun autocorrectRevertRequiresCursorFlushAgainstWord() {
+        val state = LastAutoCorrection(
+            originalTyped = "привкт",
+            committedWord = "привет",
+            trailingSeparator = " ",
+            locale = "ru",
+        )
+        // 1st backspace when space sits between word and cursor deletes only the space
+        val first = AutocorrectUndoTracker.resolveBackspace(state, "сказал привет ")
+        assertTrue(first is BackspaceUndoAction.DeleteSeparatorOnly)
+        val delSep = first as BackspaceUndoAction.DeleteSeparatorOnly
+        assertEquals(1, delSep.separatorLength)
+        assertEquals("", delSep.updatedState.trailingSeparator)
+
+        // 2nd backspace when cursor is now flush against the corrected word reverts it
+        val second = AutocorrectUndoTracker.resolveBackspace(delSep.updatedState, "сказал привет")
+        assertTrue(second is BackspaceUndoAction.RevertWord)
+        val revert = second as BackspaceUndoAction.RevertWord
+        assertEquals(6, revert.committedLength)
+        assertEquals("привкт", revert.originalTyped)
+
+        // Unrelated cursor location does not revert
+        assertEquals(BackspaceUndoAction.None, AutocorrectUndoTracker.resolveBackspace(state, "другой текст "))
+    }
+
+    @Test
+    fun adjacentWordExtractorCapturesPrefixUpToFirstSpace() {
+        val ctx = AdjacentWordExtractor.extract("как дела прив") { RussianLanguagePack.isWordChar(it) }
+        assertEquals("прив", ctx.currentWordPrefix)
+        assertEquals("дела", ctx.previousWord)
+
+        val afterSpace = AdjacentWordExtractor.extract("привет ") { RussianLanguagePack.isWordChar(it) }
+        assertEquals("", afterSpace.currentWordPrefix)
+        assertEquals("привет", afterSpace.previousWord)
+    }
+
+    @Test
+    fun neverSuggestsOrAutocorrectsWithSpacesAndProtectsRow3BottomEdge() {
+        val geom = ruGeometry()
+        val ruDict = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
+        val personal = PersonalDictionary()
+        val profile = AdaptiveTouchProfile()
+
+        val touches = "привт".map { tapFor(geom, it) }
+        val res = decoder.decode(
+            touches = touches,
+            literalWord = "привт",
+            locale = "ru",
+            geometry = geom,
+            adaptiveProfile = profile,
+            dictionary = ruDict,
+            personalDictionary = personal,
+            previousWord = null,
+            aggressiveness = AutocorrectAggressiveness.MAXIMUM,
+        )
+        assertTrue(res.suggestions.none { it.word.any { ch -> ch.isWhitespace() } })
+        assertTrue(res.autocorrectWord?.any { it.isWhitespace() } != true)
+
+        // Touching the gap right beneath Row-3 'м' above Space must resolve to a letter, never Space
+        val mKey = geom.keyForChar('м')!!
+        val gapY = mKey.bottom + 6f
+        val resolved = geom.findKeyAt(mKey.centerX, gapY)
+        assertEquals("м", resolved?.spec?.output)
+    }
 }

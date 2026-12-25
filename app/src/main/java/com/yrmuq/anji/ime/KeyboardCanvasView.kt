@@ -128,7 +128,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
         fun onBackspaceSwipeAvailableChars(): Int
         fun onBackspaceSwipeSelectionChanged(charCount: Int)
         fun onBackspaceSwipeCommit(charCount: Int)
-        fun onKeyFeedback()
+        fun onKeyFeedback(action: KeyAction, keyXRatio: Float)
     }
 
     var listener: Listener? = null
@@ -154,7 +154,6 @@ class KeyboardCanvasView @JvmOverloads constructor(
                 requestLayout()
             }
         }
-    var showKeyPopup: Boolean = true
 
     private var rows: List<List<KeySpec>> = emptyList()
     var geometry: LayoutGeometry = LayoutGeometry(0f, 0f, emptyList())
@@ -191,7 +190,8 @@ class KeyboardCanvasView @JvmOverloads constructor(
             longPressOriginKey = key
             longPressChoices = alts.map { applyShiftToDisplay(it) }
             selectedLongPressIdx = 0
-            listener?.onKeyFeedback()
+            val xRatio = if (width > 0) (key.centerX / width.toFloat()).coerceIn(0f, 1f) else 0.5f
+            listener?.onKeyFeedback(key.spec.action, xRatio)
             invalidate()
         }
     }
@@ -306,8 +306,6 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
         if (longPressChoices.isNotEmpty() && longPressOriginKey != null) {
             drawLongPressPopup(canvas, longPressOriginKey!!, longPressChoices, selectedLongPressIdx)
-        } else if (showKeyPopup && pressedKey != null && pressedKey!!.spec.action == KeyAction.CHARACTER) {
-            drawKeyPreviewPopup(canvas, pressedKey!!)
         }
     }
 
@@ -389,23 +387,6 @@ class KeyboardCanvasView @JvmOverloads constructor(
         canvas.drawLine(cx - ew * 0.85f, cy + eh * 0.32f, cx - ew * 0.85f + ah, cy + eh * 0.32f + ah, iconStrokePaint)
     }
 
-    private fun drawKeyPreviewPopup(canvas: Canvas, kb: KeyBounds) {
-        val w = (kb.width * 1.25f).coerceAtLeast(42f * density)
-        val h = kb.height * 1.02f
-        val left = (kb.centerX - w * 0.5f).coerceIn(4f * density, (width - w - 4f * density).coerceAtLeast(4f * density))
-        val bottom = (kb.top - 4f * density).coerceAtLeast(h + 2f * density)
-        val top = (bottom - h).coerceAtLeast(2f * density)
-
-        popupPaint.color = palette.popupBg
-        rectF.set(left, top, left + w, bottom)
-        canvas.drawRoundRect(rectF, 9f * density, 9f * density, popupPaint)
-
-        textPaint.color = palette.popupText
-        textPaint.textSize = 26f * density
-        val ty = rectF.centerY() - (textPaint.descent() + textPaint.ascent()) * 0.5f
-        canvas.drawText(displayLabelFor(kb.spec), rectF.centerX(), ty, textPaint)
-    }
-
     private fun drawLongPressPopup(canvas: Canvas, origin: KeyBounds, choices: List<String>, selected: Int) {
         val cellW = 42f * density
         val cellH = 44f * density
@@ -460,7 +441,8 @@ class KeyboardCanvasView @JvmOverloads constructor(
                 val key = geometry.findKeyAt(x, y)
                 pressedKey = key
                 if (key != null) {
-                    listener?.onKeyFeedback()
+                    val xRatio = if (width > 0) (key.centerX / width.toFloat()).coerceIn(0f, 1f) else 0.5f
+                    listener?.onKeyFeedback(key.spec.action, xRatio)
                     if (key.spec.action == KeyAction.BACKSPACE) {
                         val available = listener?.onBackspaceSwipeAvailableChars() ?: 200
                         backspaceSwipe.onTouchDown(x, available)

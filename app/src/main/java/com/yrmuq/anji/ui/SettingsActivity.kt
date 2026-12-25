@@ -1,13 +1,19 @@
 package com.yrmuq.anji.ui
 
 import android.content.Intent
+import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.Settings
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.MenuItem
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.AdapterView
@@ -16,9 +22,11 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -33,6 +41,7 @@ import com.google.android.material.color.DynamicColors
 import com.yrmuq.anji.R
 import com.yrmuq.anji.core.dict.DictionaryCatalog
 import com.yrmuq.anji.core.errors.AnjiException
+import com.yrmuq.anji.core.layout.KeyAction
 import com.yrmuq.anji.core.personal.PersonalDictionary
 import com.yrmuq.anji.core.plugin.PromptPreset
 import com.yrmuq.anji.core.typing.AdaptiveTouchProfile
@@ -43,24 +52,43 @@ import com.yrmuq.anji.data.AppThemeMode
 import com.yrmuq.anji.data.DictionaryRepository
 import com.yrmuq.anji.data.KeyboardHeightMode
 import com.yrmuq.anji.data.KeyboardSettings
+import com.yrmuq.anji.data.SoundProfile
+import com.yrmuq.anji.ime.KeySoundEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
+private enum class SettingsSection {
+    HOME,
+    GENERAL,
+    APPEARANCE,
+    SOUND_HAPTICS,
+    DICTIONARIES,
+    PLUGINS,
+}
+
 class SettingsActivity : AppCompatActivity() {
+
+    companion object {
+        private const val STATE_SECTION = "anji_settings_section"
+    }
 
     private lateinit var preferences: AnjiPreferences
     private lateinit var dictRepo: DictionaryRepository
+    private lateinit var previewSoundEngine: KeySoundEngine
     private var settings = KeyboardSettings()
     private var personalDict = PersonalDictionary()
     private var pendingImportLocale = "ru"
+    private var currentSection = SettingsSection.HOME
 
-    private lateinit var setupStatusText: TextView
-    private lateinit var personalListContainer: LinearLayout
-    private lateinit var personalSearchInput: EditText
-    private lateinit var dictListContainer: LinearLayout
-    private lateinit var presetsListContainer: LinearLayout
+    private lateinit var rootScroll: ScrollView
+    private lateinit var contentContainer: LinearLayout
+    private var setupStatusText: TextView? = null
+    private var personalListContainer: LinearLayout? = null
+    private var personalSearchInput: EditText? = null
+    private var dictListContainer: LinearLayout? = null
+    private var presetsListContainer: LinearLayout? = null
 
     private val exportPersonalLauncher =
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
@@ -141,6 +169,7 @@ class SettingsActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         preferences = AnjiPreferences(this)
         dictRepo = DictionaryRepository(this)
+        previewSoundEngine = KeySoundEngine(this).apply { warmUp() }
         settings = runCatching { preferences.loadSettings() }.getOrDefault(KeyboardSettings())
         applyThemeMode(settings.themeMode)
         applyAppLanguage(settings.appLanguage)
@@ -149,20 +178,23 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         super.onCreate(savedInstanceState)
-        title = getString(R.string.app_name)
         personalDict = runCatching { preferences.loadPersonalDictionary() }.getOrDefault(PersonalDictionary())
 
-        val root = ScrollView(this).apply {
+        savedInstanceState?.getString(STATE_SECTION)?.let { saved ->
+            currentSection = runCatching { SettingsSection.valueOf(saved) }.getOrDefault(SettingsSection.HOME)
+        }
+
+        rootScroll = ScrollView(this).apply {
             clipToPadding = false
         }
-        val content = LinearLayout(this).apply {
+        contentContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val pad = dp(16)
             setPadding(pad, pad, pad, pad)
         }
-        root.addView(content)
+        rootScroll.addView(contentContainer)
 
-        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(rootScroll) { view, insets ->
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or
                     WindowInsetsCompat.Type.displayCutout() or
@@ -172,20 +204,159 @@ class SettingsActivity : AppCompatActivity() {
             insets
         }
 
-        content.addView(buildSetupCard())
-        content.addView(buildTypingCard())
-        content.addView(buildPersonalDictionaryCard())
-        content.addView(buildDictionariesCard())
-        content.addView(buildDeepSeekCard())
-        content.addView(buildAppearanceCard())
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    if (currentSection != SettingsSection.HOME) {
+                        openSection(SettingsSection.HOME)
+                    } else {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                    }
+                }
+            },
+        )
 
-        setContentView(root)
+        setContentView(rootScroll)
+        renderCurrentSection()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_SECTION, currentSection.name)
     }
 
     override fun onResume() {
         super.onResume()
         refreshSetupStatus()
     }
+
+    override fun onDestroy() {
+        previewSoundEngine.release()
+        super.onDestroy()
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        if (item.itemId == android.R.id.home && currentSection != SettingsSection.HOME) {
+            openSection(SettingsSection.HOME)
+            return true
+        }
+        return super.onOptionsItemSelected(item)
+    }
+
+    private fun openSection(section: SettingsSection) {
+        currentSection = section
+        renderCurrentSection()
+        rootScroll.scrollTo(0, 0)
+    }
+
+    private fun renderCurrentSection() {
+        contentContainer.removeAllViews()
+        setupStatusText = null
+        personalListContainer = null
+        personalSearchInput = null
+        dictListContainer = null
+        presetsListContainer = null
+
+        val isSubSection = currentSection != SettingsSection.HOME
+        supportActionBar?.setDisplayHomeAsUpEnabled(isSubSection)
+        title = when (currentSection) {
+            SettingsSection.HOME -> getString(R.string.app_name)
+            SettingsSection.GENERAL -> getString(R.string.cat_general)
+            SettingsSection.APPEARANCE -> getString(R.string.cat_appearance)
+            SettingsSection.SOUND_HAPTICS -> getString(R.string.cat_sound_haptics)
+            SettingsSection.DICTIONARIES -> getString(R.string.cat_dictionaries)
+            SettingsSection.PLUGINS -> getString(R.string.cat_plugins)
+        }
+
+        when (currentSection) {
+            SettingsSection.HOME -> renderHomeList()
+            SettingsSection.GENERAL -> {
+                contentContainer.addView(buildSetupCard())
+                contentContainer.addView(buildTypingCard())
+            }
+            SettingsSection.APPEARANCE -> {
+                contentContainer.addView(buildAppearanceCard())
+            }
+            SettingsSection.SOUND_HAPTICS -> {
+                contentContainer.addView(buildSoundHapticsCard())
+            }
+            SettingsSection.DICTIONARIES -> {
+                contentContainer.addView(buildDictionariesCard())
+                contentContainer.addView(buildPersonalDictionaryCard())
+            }
+            SettingsSection.PLUGINS -> {
+                contentContainer.addView(buildDeepSeekCard())
+            }
+        }
+    }
+
+    private fun renderHomeList() {
+        val (isEnabled, isActive) = queryImeStatus()
+        if (!isEnabled || !isActive) {
+            contentContainer.addView(buildSetupCard())
+        }
+
+        val items = listOf(
+            Triple(SettingsSection.GENERAL, R.string.cat_general, R.string.cat_general_sub),
+            Triple(SettingsSection.APPEARANCE, R.string.cat_appearance, R.string.cat_appearance_sub),
+            Triple(SettingsSection.SOUND_HAPTICS, R.string.cat_sound_haptics, R.string.cat_sound_haptics_sub),
+            Triple(SettingsSection.DICTIONARIES, R.string.cat_dictionaries, R.string.cat_dictionaries_sub),
+            Triple(SettingsSection.PLUGINS, R.string.cat_plugins, R.string.cat_plugins_sub),
+        )
+
+        for ((section, titleRes, subRes) in items) {
+            contentContainer.addView(buildCategoryRow(getString(titleRes), getString(subRes)) {
+                openSection(section)
+            })
+        }
+    }
+
+    private fun buildCategoryRow(titleText: String, subtitleText: String, onClick: () -> Unit): View {
+        val card = MaterialCardView(this).apply {
+            radius = dp(12).toFloat()
+            cardElevation = dp(1).toFloat()
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(10) }
+            setOnClickListener { onClick() }
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        val texts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        texts.addView(TextView(this).apply {
+            text = titleText
+            textSize = 16.5f
+            setTypeface(typeface, Typeface.BOLD)
+        })
+        texts.addView(TextView(this).apply {
+            text = subtitleText
+            textSize = 13f
+            alpha = 0.72f
+            setPadding(0, dp(2), 0, 0)
+        })
+        row.addView(texts)
+        row.addView(TextView(this).apply {
+            text = "›"
+            textSize = 22f
+            alpha = 0.65f
+            setPadding(dp(12), 0, 0, 0)
+        })
+        card.addView(row)
+        return card
+    }
+
+    // --- Section 1: General ---
 
     private fun buildSetupCard(): View = makeCard(getString(R.string.section_setup)) { box ->
         setupStatusText = TextView(this).apply {
@@ -213,26 +384,32 @@ class SettingsActivity : AppCompatActivity() {
             }
         })
 
-        box.addView(EditText(this).apply {
-            hint = getString(R.string.hint_test_input)
-            minLines = 2
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(10) }
-        })
+        if (currentSection == SettingsSection.GENERAL) {
+            box.addView(EditText(this).apply {
+                hint = getString(R.string.hint_test_input)
+                minLines = 2
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(10) }
+            })
+        }
     }
 
-    private fun refreshSetupStatus() {
-        if (!::setupStatusText.isInitialized) return
+    private fun queryImeStatus(): Pair<Boolean, Boolean> {
         val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
         val isEnabled = imm?.enabledInputMethodList?.any { it.packageName == packageName } == true
         val currentDefault = runCatching {
             Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
         }.getOrNull().orEmpty()
         val isActive = currentDefault.startsWith("$packageName/")
+        return isEnabled to isActive
+    }
 
-        setupStatusText.text = when {
+    private fun refreshSetupStatus() {
+        val tv = setupStatusText ?: return
+        val (isEnabled, isActive) = queryImeStatus()
+        tv.text = when {
             isEnabled && isActive -> getString(R.string.status_ime_active)
             isEnabled -> getString(R.string.status_ime_enabled_not_selected)
             else -> getString(R.string.status_ime_not_enabled)
@@ -240,7 +417,6 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun buildTypingCard(): View = makeCard(getString(R.string.section_typing)) { box ->
-        // Aggressiveness spinner
         val aggLabels = listOf(
             getString(R.string.aggr_off),
             getString(R.string.aggr_mild),
@@ -253,11 +429,58 @@ class SettingsActivity : AppCompatActivity() {
             AutocorrectAggressiveness.MEDIUM,
             AutocorrectAggressiveness.MAXIMUM,
         )
-        box.addView(makeSpinnerRow(getString(R.string.label_aggressiveness), aggLabels, aggValues.indexOf(settings.aggressiveness)) { idx ->
-            updateSettings { it.copy(aggressiveness = aggValues[idx]) }
+        box.addView(
+            makeSpinnerRow(
+                getString(R.string.label_aggressiveness),
+                aggLabels,
+                aggValues.indexOf(settings.aggressiveness),
+            ) { idx ->
+                updateSettings { it.copy(aggressiveness = aggValues[idx]) }
+            }
+        )
+
+        box.addView(makeSwitchRow(getString(R.string.label_double_space), settings.doubleSpacePeriod) { checked ->
+            updateSettings { it.copy(doubleSpacePeriod = checked) }
         })
 
-        // Keyboard height spinner
+        box.addView(Button(this).apply {
+            text = getString(R.string.btn_reset_touch_profile)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(8) }
+            setOnClickListener {
+                val empty = AdaptiveTouchProfile()
+                runCatching { preferences.saveAdaptiveTouchProfile(empty) }
+                Toast.makeText(this@SettingsActivity, R.string.toast_touch_reset, Toast.LENGTH_SHORT).show()
+            }
+        })
+    }
+
+    // --- Section 2: Appearance ---
+
+    private fun buildAppearanceCard(): View = makeCard(getString(R.string.cat_appearance)) { box ->
+        box.addView(makeSwitchRow(getString(R.string.label_material_you), settings.dynamicColorEnabled) { checked ->
+            if (checked != settings.dynamicColorEnabled) {
+                updateSettings { it.copy(dynamicColorEnabled = checked) }
+                recreate()
+            }
+        })
+
+        val themeLabels = listOf(
+            getString(R.string.theme_system),
+            getString(R.string.theme_light),
+            getString(R.string.theme_dark),
+        )
+        val themeValues = listOf(AppThemeMode.SYSTEM, AppThemeMode.LIGHT, AppThemeMode.DARK)
+        box.addView(makeSpinnerRow(getString(R.string.label_theme), themeLabels, themeValues.indexOf(settings.themeMode)) { idx ->
+            val mode = themeValues[idx]
+            if (mode != settings.themeMode) {
+                updateSettings { it.copy(themeMode = mode) }
+                applyThemeMode(mode)
+            }
+        })
+
         val heightLabels = listOf(
             getString(R.string.height_compact),
             getString(R.string.height_normal),
@@ -268,27 +491,130 @@ class SettingsActivity : AppCompatActivity() {
             updateSettings { it.copy(heightMode = heightValues[idx]) }
         })
 
-        box.addView(makeSwitchRow(getString(R.string.label_double_space), settings.doubleSpacePeriod) { checked ->
-            updateSettings { it.copy(doubleSpacePeriod = checked) }
+        val langLabels = listOf(
+            getString(R.string.lang_system),
+            "English",
+            "Русский",
+        )
+        val langValues = listOf(AppLanguageMode.SYSTEM, AppLanguageMode.EN, AppLanguageMode.RU)
+        box.addView(makeSpinnerRow(getString(R.string.label_app_language), langLabels, langValues.indexOf(settings.appLanguage)) { idx ->
+            val mode = langValues[idx]
+            if (mode != settings.appLanguage) {
+                updateSettings { it.copy(appLanguage = mode) }
+                applyAppLanguage(mode)
+            }
         })
+    }
+
+    // --- Section 3: Sound & Vibration ---
+
+    private fun buildSoundHapticsCard(): View = makeCard(getString(R.string.cat_sound_haptics)) { box ->
         box.addView(makeSwitchRow(getString(R.string.label_vibration), settings.vibrationEnabled) { checked ->
             updateSettings { it.copy(vibrationEnabled = checked) }
         })
+        box.addView(
+            makeSliderRow(
+                label = getString(R.string.label_vibration_strength),
+                initialPercent = settings.vibrationStrength,
+                onChanged = { pct -> updateSettings { it.copy(vibrationStrength = pct) } },
+                onReleasePreview = { pct -> triggerPreviewVibration(pct) },
+            )
+        )
+
         box.addView(makeSwitchRow(getString(R.string.label_sound), settings.soundEnabled) { checked ->
             updateSettings { it.copy(soundEnabled = checked) }
         })
-        box.addView(makeSwitchRow(getString(R.string.label_key_popup), settings.keyPopupEnabled) { checked ->
-            updateSettings { it.copy(keyPopupEnabled = checked) }
-        })
 
-        box.addView(Button(this).apply {
-            text = getString(R.string.btn_reset_touch_profile)
-            setOnClickListener {
-                val empty = AdaptiveTouchProfile()
-                runCatching { preferences.saveAdaptiveTouchProfile(empty) }
-                Toast.makeText(this@SettingsActivity, R.string.toast_touch_reset, Toast.LENGTH_SHORT).show()
+        val profileLabels = listOf(
+            getString(R.string.sound_profile_akko),
+            getString(R.string.sound_profile_system),
+        )
+        val profileValues = listOf(SoundProfile.AKKO_LAVENDERS, SoundProfile.SYSTEM)
+        box.addView(
+            makeSpinnerRow(
+                getString(R.string.label_sound_profile),
+                profileLabels,
+                profileValues.indexOf(settings.soundProfile),
+            ) { idx ->
+                val profile = profileValues[idx]
+                updateSettings { it.copy(soundProfile = profile) }
+                previewSoundEngine.playKeypress(
+                    profile = profile,
+                    volumePercent = settings.soundVolume.coerceAtLeast(35),
+                    playOverHeadphones = true,
+                    action = KeyAction.CHARACTER,
+                    keyXRatio = 0.5f,
+                    ignoreHeadphonesForPreview = true,
+                )
             }
+        )
+
+        box.addView(
+            makeSliderRow(
+                label = getString(R.string.label_sound_volume),
+                initialPercent = settings.soundVolume,
+                onChanged = { pct -> updateSettings { it.copy(soundVolume = pct) } },
+                onReleasePreview = { pct ->
+                    previewSoundEngine.playKeypress(
+                        profile = settings.soundProfile,
+                        volumePercent = pct,
+                        playOverHeadphones = true,
+                        action = KeyAction.CHARACTER,
+                        keyXRatio = 0.5f,
+                        ignoreHeadphonesForPreview = true,
+                    )
+                },
+            )
+        )
+
+        box.addView(
+            makeSwitchRow(getString(R.string.label_sound_headphones), settings.soundPlayOverHeadphones) { checked ->
+                updateSettings { it.copy(soundPlayOverHeadphones = checked) }
+            }
+        )
+
+        box.addView(TextView(this).apply {
+            text = getString(R.string.hint_akko_sound_info)
+            textSize = 12.5f
+            alpha = 0.72f
+            setPadding(0, dp(8), 0, 0)
         })
+    }
+
+    private fun triggerPreviewVibration(strength: Int) {
+        if (strength <= 0) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (getSystemService(VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(VIBRATOR_SERVICE) as? Vibrator
+            }
+            val durationMs = (7L + (strength * 19L) / 100L).coerceIn(7L, 26L)
+            val amplitude = (25 + (strength * 230) / 100).coerceIn(1, 255)
+            vibrator?.vibrate(VibrationEffect.createOneShot(durationMs, amplitude))
+        }
+    }
+
+    // --- Section 4: Dictionaries ---
+
+    private fun buildDictionariesCard(): View = makeCard(getString(R.string.section_dictionaries)) { box ->
+        dictListContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(dictListContainer)
+        refreshInstalledDicts()
+
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(Button(this).apply {
+            text = getString(R.string.btn_import_dict_file)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+            setOnClickListener { showImportDictLocalePicker() }
+        })
+        row.addView(Button(this).apply {
+            text = getString(R.string.btn_download_dict)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { showDownloadDictDialog() }
+        })
+        box.addView(row)
     }
 
     private fun buildPersonalDictionaryCard(): View = makeCard(getString(R.string.section_personal_dict)) { box ->
@@ -326,13 +652,14 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun refreshPersonalList() {
-        personalListContainer.removeAllViews()
-        val query = personalSearchInput.text?.toString()?.trim().orEmpty().lowercase()
+        val container = personalListContainer ?: return
+        container.removeAllViews()
+        val query = personalSearchInput?.text?.toString()?.trim().orEmpty().lowercase()
         val words = personalDict.allWords().filter {
             query.isEmpty() || it.word.lowercase().contains(query)
         }
         if (words.isEmpty()) {
-            personalListContainer.addView(TextView(this).apply {
+            container.addView(TextView(this).apply {
                 text = getString(R.string.label_personal_empty)
                 setPadding(0, dp(8), 0, dp(4))
             })
@@ -356,7 +683,7 @@ class SettingsActivity : AppCompatActivity() {
                     refreshPersonalList()
                 }
             })
-            personalListContainer.addView(row)
+            container.addView(row)
         }
     }
 
@@ -388,27 +715,9 @@ class SettingsActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun buildDictionariesCard(): View = makeCard(getString(R.string.section_dictionaries)) { box ->
-        dictListContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        box.addView(dictListContainer)
-        refreshInstalledDicts()
-
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(Button(this).apply {
-            text = getString(R.string.btn_import_dict_file)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
-            setOnClickListener { showImportDictLocalePicker() }
-        })
-        row.addView(Button(this).apply {
-            text = getString(R.string.btn_download_dict)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener { showDownloadDictDialog() }
-        })
-        box.addView(row)
-    }
-
     private fun refreshInstalledDicts() {
-        dictListContainer.removeAllViews()
+        val container = dictListContainer ?: return
+        container.removeAllViews()
         val list = dictRepo.listInstalled()
         for (info in list) {
             val row = LinearLayout(this).apply {
@@ -431,7 +740,7 @@ class SettingsActivity : AppCompatActivity() {
                     }
                 })
             }
-            dictListContainer.addView(row)
+            container.addView(row)
         }
     }
 
@@ -511,6 +820,8 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    // --- Section 5: Plugins (DeepSeek) ---
+
     private fun buildDeepSeekCard(): View = makeCard(getString(R.string.section_deepseek)) { box ->
         box.addView(makeSwitchRow(getString(R.string.label_deepseek_enable), settings.deepSeek.enabled) { checked ->
             updateSettings { it.copy(deepSeek = it.deepSeek.copy(enabled = checked)) }
@@ -566,10 +877,11 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun refreshPresetsList() {
-        presetsListContainer.removeAllViews()
+        val container = presetsListContainer ?: return
+        container.removeAllViews()
         val presets = settings.deepSeek.presets
         if (presets.isEmpty()) {
-            presetsListContainer.addView(TextView(this).apply {
+            container.addView(TextView(this).apply {
                 text = getString(R.string.label_presets_empty)
                 setPadding(0, dp(4), 0, dp(6))
             })
@@ -598,7 +910,7 @@ class SettingsActivity : AppCompatActivity() {
                     refreshPresetsList()
                 }
             })
-            presetsListContainer.addView(row)
+            container.addView(row)
         }
     }
 
@@ -644,42 +956,7 @@ class SettingsActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun buildAppearanceCard(): View = makeCard(getString(R.string.section_appearance)) { box ->
-        box.addView(makeSwitchRow(getString(R.string.label_material_you), settings.dynamicColorEnabled) { checked ->
-            if (checked != settings.dynamicColorEnabled) {
-                updateSettings { it.copy(dynamicColorEnabled = checked) }
-                recreate()
-            }
-        })
-
-        val themeLabels = listOf(
-            getString(R.string.theme_system),
-            getString(R.string.theme_light),
-            getString(R.string.theme_dark),
-        )
-        val themeValues = listOf(AppThemeMode.SYSTEM, AppThemeMode.LIGHT, AppThemeMode.DARK)
-        box.addView(makeSpinnerRow(getString(R.string.label_theme), themeLabels, themeValues.indexOf(settings.themeMode)) { idx ->
-            val mode = themeValues[idx]
-            if (mode != settings.themeMode) {
-                updateSettings { it.copy(themeMode = mode) }
-                applyThemeMode(mode)
-            }
-        })
-
-        val langLabels = listOf(
-            getString(R.string.lang_system),
-            "English",
-            "Русский",
-        )
-        val langValues = listOf(AppLanguageMode.SYSTEM, AppLanguageMode.EN, AppLanguageMode.RU)
-        box.addView(makeSpinnerRow(getString(R.string.label_app_language), langLabels, langValues.indexOf(settings.appLanguage)) { idx ->
-            val mode = langValues[idx]
-            if (mode != settings.appLanguage) {
-                updateSettings { it.copy(appLanguage = mode) }
-                applyAppLanguage(mode)
-            }
-        })
-    }
+    // --- Helpers ---
 
     private fun applyThemeMode(mode: AppThemeMode) {
         val nightMode = when (mode) {
@@ -704,8 +981,6 @@ class SettingsActivity : AppCompatActivity() {
         preferences.saveSettings(settings)
     }
 
-    // --- UI Builders ---
-
     private fun makeCard(titleText: String, populate: (LinearLayout) -> Unit): View {
         val card = MaterialCardView(this).apply {
             radius = dp(12).toFloat()
@@ -723,7 +998,7 @@ class SettingsActivity : AppCompatActivity() {
         box.addView(TextView(this).apply {
             text = titleText
             textSize = 17f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTypeface(typeface, Typeface.BOLD)
             setPadding(0, 0, 0, dp(8))
         })
         populate(box)
@@ -742,6 +1017,39 @@ class SettingsActivity : AppCompatActivity() {
             )
             setOnCheckedChangeListener { _, isChecked -> onChange(isChecked) }
         }
+    }
+
+    private fun makeSliderRow(
+        label: String,
+        initialPercent: Int,
+        onChanged: (Int) -> Unit,
+        onReleasePreview: (Int) -> Unit,
+    ): View {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(4), 0, dp(8))
+        }
+        val valueText = TextView(this).apply {
+            text = "$label: ${initialPercent.coerceIn(0, 100)}%"
+            textSize = 14f
+        }
+        val seekBar = SeekBar(this).apply {
+            max = 100
+            progress = initialPercent.coerceIn(0, 100)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    valueText.text = "$label: $progress%"
+                    if (fromUser) onChanged(progress)
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) = Unit
+                override fun onStopTrackingTouch(sb: SeekBar?) {
+                    onReleasePreview(sb?.progress ?: progress)
+                }
+            })
+        }
+        container.addView(valueText)
+        container.addView(seekBar)
+        return container
     }
 
     private fun makeSpinnerRow(

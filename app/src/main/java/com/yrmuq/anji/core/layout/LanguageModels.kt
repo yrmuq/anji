@@ -74,7 +74,14 @@ data class LayoutGeometry(
 
     fun findKeyAt(x: Float, y: Float): KeyBounds? {
         keys.firstOrNull { it.contains(x, y) }?.let { return it }
-        return keys.minByOrNull { k ->
+        // Guard the gap above the spacebar so tapping the lower edge of Row-3 letters never fires Space.
+        val spaceKey = keys.firstOrNull { it.spec.action == KeyAction.SPACE }
+        val candidates = if (spaceKey != null && y < spaceKey.top) {
+            keys.filter { it.spec.action != KeyAction.SPACE }
+        } else {
+            keys
+        }
+        return candidates.minByOrNull { k ->
             val dx = x - k.centerX
             val dy = y - k.centerY
             dx * dx + dy * dy

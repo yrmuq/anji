@@ -4,6 +4,17 @@
     <string name="subtype_ru">Русский (Anji)</string>
     <string name="subtype_en">Английский (Anji)</string>
 
+    <string name="cat_general">Основные</string>
+    <string name="cat_general_sub">Включение клавиатуры, автоисправление, точка по пробелу</string>
+    <string name="cat_appearance">Оформление</string>
+    <string name="cat_appearance_sub">Material You, тема, высота клавиатуры, язык интерфейса</string>
+    <string name="cat_sound_haptics">Звук и вибрация</string>
+    <string name="cat_sound_haptics_sub">Звук Akko Lavenders, громкость, сила вибрации</string>
+    <string name="cat_dictionaries">Словари</string>
+    <string name="cat_dictionaries_sub">Языковые словари, скачивание, Мой словарь и перенос</string>
+    <string name="cat_plugins">Плагины</string>
+    <string name="cat_plugins_sub">DeepSeek и пресеты промптов</string>
+
     <string name="section_setup">Включение клавиатуры</string>
     <string name="status_ime_not_enabled">Шаг 1: включи Anji в системных настройках клавиатур</string>
     <string name="status_ime_enabled_not_selected">Шаг 2: Anji включена — выбери её основной клавиатурой</string>
@@ -24,8 +35,14 @@
     <string name="height_tall">Высокая</string>
     <string name="label_double_space">Точка по двойному пробелу</string>
     <string name="label_vibration">Вибрация при нажатии</string>
+    <string name="label_vibration_strength">Сила вибрации</string>
     <string name="label_sound">Звук при нажатии</string>
-    <string name="label_key_popup">Всплывающая буква над пальцем</string>
+    <string name="label_sound_volume">Громкость звука нажатий</string>
+    <string name="label_sound_profile">Звук клавиш</string>
+    <string name="sound_profile_akko">Akko Lavenders</string>
+    <string name="sound_profile_system">Системный</string>
+    <string name="label_sound_headphones">Играть в наушниках и по Bluetooth</string>
+    <string name="hint_akko_sound_info">Akko Lavenders использует 10 записей щелчков со случайным выбором, лёгким смещением тона и панорамой, чтобы звук не надоедал. Записи из Monkeytype / LeanType (GPL-3.0).</string>
     <string name="btn_reset_touch_profile">Сбросить подстройку под промахи</string>
     <string name="toast_touch_reset">Подстройка под промахи сброшена</string>
 

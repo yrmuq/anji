@@ -31,13 +31,21 @@ enum class KeyboardHeightMode(val heightScale: Float) {
     TALL(1.10f),
 }
 
+enum class SoundProfile {
+    AKKO_LAVENDERS,
+    SYSTEM,
+}
+
 data class KeyboardSettings(
     val activeLocale: String = "ru",
     val aggressiveness: AutocorrectAggressiveness = AutocorrectAggressiveness.MEDIUM,
     val doubleSpacePeriod: Boolean = true,
     val vibrationEnabled: Boolean = true,
+    val vibrationStrength: Int = 55,
     val soundEnabled: Boolean = false,
-    val keyPopupEnabled: Boolean = true,
+    val soundVolume: Int = 75,
+    val soundProfile: SoundProfile = SoundProfile.AKKO_LAVENDERS,
+    val soundPlayOverHeadphones: Boolean = false,
     val heightMode: KeyboardHeightMode = KeyboardHeightMode.NORMAL,
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val dynamicColorEnabled: Boolean = true,
@@ -62,8 +70,11 @@ class AnjiPreferences(context: Context) {
         private const val KEY_AGGRESSIVENESS = "aggressiveness"
         private const val KEY_DOUBLE_SPACE_PERIOD = "double_space_period"
         private const val KEY_VIBRATION = "vibration_enabled"
+        private const val KEY_VIBRATION_STRENGTH = "vibration_strength"
         private const val KEY_SOUND = "sound_enabled"
-        private const val KEY_KEY_POPUP = "key_popup_enabled"
+        private const val KEY_SOUND_VOLUME = "sound_volume"
+        private const val KEY_SOUND_PROFILE = "sound_profile"
+        private const val KEY_SOUND_HEADPHONES = "sound_play_over_headphones"
         private const val KEY_HEIGHT_MODE = "height_mode"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_DYNAMIC_COLOR = "dynamic_color_enabled"
@@ -97,8 +108,14 @@ class AnjiPreferences(context: Context) {
                 ),
                 doubleSpacePeriod = prefs.getBoolean(KEY_DOUBLE_SPACE_PERIOD, true),
                 vibrationEnabled = prefs.getBoolean(KEY_VIBRATION, true),
+                vibrationStrength = prefs.getInt(KEY_VIBRATION_STRENGTH, 55).coerceIn(0, 100),
                 soundEnabled = prefs.getBoolean(KEY_SOUND, false),
-                keyPopupEnabled = prefs.getBoolean(KEY_KEY_POPUP, true),
+                soundVolume = prefs.getInt(KEY_SOUND_VOLUME, 75).coerceIn(0, 100),
+                soundProfile = parseEnum(
+                    prefs.getString(KEY_SOUND_PROFILE, SoundProfile.AKKO_LAVENDERS.name),
+                    SoundProfile.AKKO_LAVENDERS,
+                ),
+                soundPlayOverHeadphones = prefs.getBoolean(KEY_SOUND_HEADPHONES, false),
                 heightMode = parseEnum(
                     prefs.getString(KEY_HEIGHT_MODE, KeyboardHeightMode.NORMAL.name),
                     KeyboardHeightMode.NORMAL,
@@ -134,8 +151,11 @@ class AnjiPreferences(context: Context) {
             .putString(KEY_AGGRESSIVENESS, settings.aggressiveness.name)
             .putBoolean(KEY_DOUBLE_SPACE_PERIOD, settings.doubleSpacePeriod)
             .putBoolean(KEY_VIBRATION, settings.vibrationEnabled)
+            .putInt(KEY_VIBRATION_STRENGTH, settings.vibrationStrength.coerceIn(0, 100))
             .putBoolean(KEY_SOUND, settings.soundEnabled)
-            .putBoolean(KEY_KEY_POPUP, settings.keyPopupEnabled)
+            .putInt(KEY_SOUND_VOLUME, settings.soundVolume.coerceIn(0, 100))
+            .putString(KEY_SOUND_PROFILE, settings.soundProfile.name)
+            .putBoolean(KEY_SOUND_HEADPHONES, settings.soundPlayOverHeadphones)
             .putString(KEY_HEIGHT_MODE, settings.heightMode.name)
             .putString(KEY_THEME_MODE, settings.themeMode.name)
             .putBoolean(KEY_DYNAMIC_COLOR, settings.dynamicColorEnabled)

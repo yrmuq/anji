@@ -43,6 +43,86 @@ data class LastAutoCorrection(
     val locale: String,
 )
 
+sealed interface BackspaceUndoAction {
+    /** Cursor had a separator (e.g. space) after the corrected word: delete only the separator first. */
+    data class DeleteSeparatorOnly(
+        val separatorLength: Int,
+        val updatedState: LastAutoCorrection,
+    ) : BackspaceUndoAction
+
+    /** Cursor is now flush against the corrected word: revert it back to originalTyped. */
+    data class RevertWord(
+        val committedLength: Int,
+        val originalTyped: String,
+        val locale: String,
+    ) : BackspaceUndoAction
+
+    data object None : BackspaceUndoAction
+}
+
+/**
+ * Enforces flush-cursor autocorrect revert:
+ * - If a space/separator sits between cursor and corrected word, 1st backspace deletes only the separator.
+ * - 2nd backspace (now flush against the corrected word) reverts the word back to what the user typed.
+ */
+object AutocorrectUndoTracker {
+    fun resolveBackspace(
+        state: LastAutoCorrection?,
+        textBeforeCursor: String,
+    ): BackspaceUndoAction {
+        if (state == null) return BackspaceUndoAction.None
+        if (state.trailingSeparator.isNotEmpty()) {
+            val fullSuffix = state.committedWord + state.trailingSeparator
+            if (textBeforeCursor.endsWith(fullSuffix)) {
+                return BackspaceUndoAction.DeleteSeparatorOnly(
+                    separatorLength = state.trailingSeparator.length,
+                    updatedState = state.copy(trailingSeparator = ""),
+                )
+            }
+            return BackspaceUndoAction.None
+        }
+        if (textBeforeCursor.endsWith(state.committedWord)) {
+            return BackspaceUndoAction.RevertWord(
+                committedLength = state.committedWord.length,
+                originalTyped = state.originalTyped,
+                locale = state.locale,
+            )
+        }
+        return BackspaceUndoAction.None
+    }
+}
+
+data class AdjacentWordContext(
+    val currentWordPrefix: String,
+    val previousWord: String?,
+)
+
+/**
+ * Extracts all contiguous language-valid characters immediately preceding the cursor
+ * up to the first space or non-word separator, plus the word before that separator.
+ */
+object AdjacentWordExtractor {
+    fun extract(textBeforeCursor: String, isWordChar: (Char) -> Boolean): AdjacentWordContext {
+        if (textBeforeCursor.isEmpty()) return AdjacentWordContext("", null)
+        var wordStart = textBeforeCursor.length
+        while (wordStart > 0 && isWordChar(textBeforeCursor[wordStart - 1])) {
+            wordStart--
+        }
+        val prefix = textBeforeCursor.substring(wordStart)
+
+        var prevEnd = wordStart
+        while (prevEnd > 0 && !isWordChar(textBeforeCursor[prevEnd - 1])) {
+            prevEnd--
+        }
+        var prevStart = prevEnd
+        while (prevStart > 0 && isWordChar(textBeforeCursor[prevStart - 1])) {
+            prevStart--
+        }
+        val prevWord = if (prevEnd > prevStart) textBeforeCursor.substring(prevStart, prevEnd) else null
+        return AdjacentWordContext(currentWordPrefix = prefix, previousWord = prevWord)
+    }
+}
+
 /**
  * Learns per-key and global touch drift (dx, dy normalized by key width/height) using
  * bounded exponential moving averages so personal thumb habits steadily improve accuracy.
@@ -265,6 +345,7 @@ class SpatialBeamDecoder {
                 bigramBoosts = bigramBoosts,
             )
             for ((word, score) in trieMatches) {
+                if (word.any { it.isWhitespace() }) continue
                 if (personalDictionary.isBlocked(word, loc)) continue
                 val cased = applyCasePattern(word, literalWord)
                 val key = cased.lowercase()
@@ -282,6 +363,7 @@ class SpatialBeamDecoder {
 
         // 2. Score personal dictionary entries for this locale with spatial + edit distance
         for (entry in personalDictionary.wordsForLocale(loc)) {
+            if (entry.word.any { it.isWhitespace() }) continue
             if (personalDictionary.isBlocked(entry.word, loc)) continue
             val w = entry.word
             if (abs(w.length - n) > 2 && !w.lowercase().startsWith(literalWord.lowercase())) continue
@@ -372,7 +454,7 @@ class SpatialBeamDecoder {
         val finished = LinkedHashMap<String, Double>()
 
         fun recordCandidate(word: String, freq: Int, cost: Double, completionPenalty: Double = 0.0) {
-            if (freq <= 0 || word.isEmpty()) return
+            if (freq <= 0 || word.isEmpty() || word.any { it.isWhitespace() }) return
             val freqScore = ln(freq.toDouble() + 1.0) * 1.12
             val ctx = bigramBoosts[word.lowercase()] ?: 0.0
             val totalScore = freqScore + ctx - cost - completionPenalty
@@ -681,6 +763,7 @@ class SpatialBeamDecoder {
     ): String? {
         if (aggressiveness == AutocorrectAggressiveness.OFF) return null
         if (topCandidate == null) return null
+        if (topCandidate.word.any { it.isWhitespace() }) return null
         if (topCandidate.word.equals(literalWord, ignoreCase = true)) return null
         if (literalWord.length < 2) return null
 

@@ -102,7 +102,7 @@ android {
     }
 
     androidResources {
-        noCompress += "dict"
+        noCompress += listOf("dict", "ogg")
     }
 }
 

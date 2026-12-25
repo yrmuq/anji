@@ -4,6 +4,17 @@
     <string name="subtype_ru">Russian (Anji)</string>
     <string name="subtype_en">English (Anji)</string>
 
+    <string name="cat_general">General</string>
+    <string name="cat_general_sub">Keyboard activation, autocorrection, double-space period</string>
+    <string name="cat_appearance">Appearance</string>
+    <string name="cat_appearance_sub">Material You, theme, height, interface language</string>
+    <string name="cat_sound_haptics">Sound &amp; Vibration</string>
+    <string name="cat_sound_haptics_sub">Akko Lavenders sound, volume, vibration strength</string>
+    <string name="cat_dictionaries">Dictionaries</string>
+    <string name="cat_dictionaries_sub">Language packs, downloads, My Dictionary and backup</string>
+    <string name="cat_plugins">Plugins</string>
+    <string name="cat_plugins_sub">DeepSeek and prompt presets</string>
+
     <string name="section_setup">Keyboard Setup</string>
     <string name="status_ime_not_enabled">Step 1: Enable Anji in Android keyboard settings</string>
     <string name="status_ime_enabled_not_selected">Step 2: Anji is enabled — select it as your active keyboard</string>
@@ -24,8 +35,14 @@
     <string name="height_tall">Tall</string>
     <string name="label_double_space">Double-space inserts period</string>
     <string name="label_vibration">Vibrate on keypress</string>
+    <string name="label_vibration_strength">Vibration strength</string>
     <string name="label_sound">Sound on keypress</string>
-    <string name="label_key_popup">Key preview popup</string>
+    <string name="label_sound_volume">Keypress sound volume</string>
+    <string name="label_sound_profile">Keypress sound</string>
+    <string name="sound_profile_akko">Akko Lavenders</string>
+    <string name="sound_profile_system">System default</string>
+    <string name="label_sound_headphones">Play over headphones &amp; Bluetooth</string>
+    <string name="hint_akko_sound_info">Akko Lavenders uses 10 switch recordings with subtle pitch, speed, and stereo variation so clicks stay natural. Audio from Monkeytype / LeanType (GPL-3.0).</string>
     <string name="btn_reset_touch_profile">Reset learned tap offsets</string>
     <string name="toast_touch_reset">Learned tap offsets reset</string>
 
