@@ -988,3 +988,26 @@ object CommonWordTypoGuard {
         return false
     }
 }
+
+/**
+ * Determines whether Shift should automatically engage based strictly on the text before the cursor:
+ * true at the start of an empty field, after a newline, or after sentence-ending punctuation
+ * followed by space (". ", "! ", "? "), regardless of whether the cursor got there by typing or deletion.
+ */
+object AutoCapsResolver {
+    fun shouldCapitalize(textBeforeCursor: String): Boolean {
+        if (textBeforeCursor.isEmpty()) return true
+        val last = textBeforeCursor.last()
+        if (last == '\n') return true
+        if (last == ' ' || last == '\t') {
+            var idx = textBeforeCursor.length - 1
+            while (idx >= 0 && (textBeforeCursor[idx] == ' ' || textBeforeCursor[idx] == '\t')) {
+                idx--
+            }
+            if (idx < 0) return true
+            val prev = textBeforeCursor[idx]
+            return prev == '.' || prev == '!' || prev == '?' || prev == '\n'
+        }
+        return false
+    }
+}

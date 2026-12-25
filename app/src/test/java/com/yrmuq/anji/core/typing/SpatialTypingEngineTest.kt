@@ -396,4 +396,21 @@ class SpatialTypingEngineTest {
         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
         assertTrue("20 cached Russian decodes took too long: ${elapsedMs}ms", elapsedMs < 2000L)
     }
+
+    @Test
+    fun autoCapsTriggersAtFieldStartAndAfterSentenceEndingSpaceRegardlessOfHowCursorArrived() {
+        assertTrue(AutoCapsResolver.shouldCapitalize(""))
+        assertTrue(AutoCapsResolver.shouldCapitalize("   "))
+        assertTrue(AutoCapsResolver.shouldCapitalize("Привет. "))
+        assertTrue(AutoCapsResolver.shouldCapitalize("Привет.  "))
+        assertTrue(AutoCapsResolver.shouldCapitalize("Привет! "))
+        assertTrue(AutoCapsResolver.shouldCapitalize("Привет? "))
+        assertTrue(AutoCapsResolver.shouldCapitalize("Привет\n"))
+        assertTrue(AutoCapsResolver.shouldCapitalize("Привет\n "))
+
+        assertTrue(!AutoCapsResolver.shouldCapitalize("Привет."))
+        assertTrue(!AutoCapsResolver.shouldCapitalize("Привет "))
+        assertTrue(!AutoCapsResolver.shouldCapitalize("Прив"))
+        assertTrue(!AutoCapsResolver.shouldCapitalize("Привет, "))
+    }
 }
