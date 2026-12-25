@@ -9,11 +9,9 @@ import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.ln
 
-enum class AutocorrectAggressiveness {
-    OFF,
-    MILD,
-    MEDIUM,
-    MAXIMUM,
+/** Single internal autocorrection engine mode (code-only; hidden from UI). */
+enum class AutocorrectMode {
+    ABYSS,
 }
 
 data class TouchSample(
@@ -315,7 +313,7 @@ class SpatialBeamDecoder {
         dictionary: TrieDictionary?,
         personalDictionary: PersonalDictionary,
         previousWord: String?,
-        aggressiveness: AutocorrectAggressiveness,
+        mode: AutocorrectMode = AutocorrectMode.ABYSS,
     ): TypingPredictions {
         if (literalWord.isEmpty() || touches.isEmpty()) {
             return TypingPredictions(emptyList(), null, null)
@@ -342,7 +340,8 @@ class SpatialBeamDecoder {
         val minAllowedLen = (n - MAX_LENGTH_DELTA).coerceAtLeast(if (n >= 2) 2 else 1)
         val maxAllowedLen = n + MAX_LENGTH_DELTA
 
-        // 1. Score trie dictionary via spatial beam search (strict -2..+2 length corridor & neighbor priority)
+        // 1. Score trie dictionary via Abyss spatial beam search (strict -2..+2 length corridor & neighbor priority)
+        val literalFirstIsLower = literalWord.firstOrNull()?.isLowerCase() == true
         if (dictionary != null) {
             val trieMatches = runSpatialBeam(
                 dictionary = dictionary,
@@ -352,6 +351,7 @@ class SpatialBeamDecoder {
                 bigramBoosts = bigramBoosts,
                 minAllowedLen = minAllowedLen,
                 maxAllowedLen = maxAllowedLen,
+                literalFirstIsLower = literalFirstIsLower,
             )
             for ((word, score) in trieMatches) {
                 if (word.any { it.isWhitespace() }) continue
@@ -405,17 +405,16 @@ class SpatialBeamDecoder {
         val top = sorted.firstOrNull()
         val literalCandidate = candidates[literalWord.lowercase()]
 
-        val autocorrectWord = chooseAutocorrect(
+        val autocorrectWord = chooseAutocorrectAbyss(
             literalWord = literalWord,
             literalIsKnown = literalIsKnown,
             literalInPersonal = literalInPersonal,
             literalFreq = literalFreq,
-            literalCandidate = literalCandidate,
             topCandidate = top,
             sortedCandidates = sorted,
             dictionary = dictionary,
             geometry = geometry,
-            aggressiveness = aggressiveness,
+            mode = mode,
             minAllowedLen = minAllowedLen,
             maxAllowedLen = maxAllowedLen,
         )
@@ -458,6 +457,7 @@ class SpatialBeamDecoder {
         bigramBoosts: Map<String, Double>,
         minAllowedLen: Int,
         maxAllowedLen: Int,
+        literalFirstIsLower: Boolean,
     ): List<Pair<String, Double>> {
         val totalTaps = touches.size
         val maxAllowedEdits = if (totalTaps <= 2) 1 else MAX_EDITS
@@ -484,10 +484,12 @@ class SpatialBeamDecoder {
                 freq >= 30 -> (50 - freq) * 0.095
                 else -> 1.90 + (30 - freq) * 0.10
             }
+            // Capitalized-only proper nouns (e.g. "Сарой") should not hijack lowercase mid-sentence typos.
+            val properNounPenalty = if (literalFirstIsLower && word[0].isUpperCase()) 1.85 else 0.0
             val ctx = bigramBoosts[word.lowercase()] ?: 0.0
             val effectiveWordLen = word.count { it != '-' && it != '\'' }
             val lengthDiffPenalty = abs(effectiveWordLen - totalTaps) * 0.45
-            val totalScore = freqScore + ctx - cost - completionPenalty - lengthDiffPenalty - rareWordPenalty
+            val totalScore = freqScore + ctx - cost - completionPenalty - lengthDiffPenalty - rareWordPenalty - properNounPenalty
             val key = word.lowercase()
             val prev = finished[key]
             if (prev == null || totalScore > prev) {
@@ -826,21 +828,20 @@ class SpatialBeamDecoder {
         return dp[m][n]
     }
 
-    private fun chooseAutocorrect(
+    private fun chooseAutocorrectAbyss(
         literalWord: String,
         literalIsKnown: Boolean,
         literalInPersonal: Boolean,
         literalFreq: Int,
-        literalCandidate: SuggestionCandidate?,
         topCandidate: SuggestionCandidate?,
         sortedCandidates: List<SuggestionCandidate>,
         dictionary: TrieDictionary?,
         geometry: LayoutGeometry,
-        aggressiveness: AutocorrectAggressiveness,
+        mode: AutocorrectMode,
         minAllowedLen: Int,
         maxAllowedLen: Int,
     ): String? {
-        if (aggressiveness == AutocorrectAggressiveness.OFF) return null
+        if (mode != AutocorrectMode.ABYSS) return null
         if (literalWord.length < 2) return null
 
         // Rare dictionary artifact or ALL-CAPS acronym (e.g. "де" freq=30, "КПК" freq=37) vs ultra-common neighbor ("же", "как"):
@@ -855,9 +856,7 @@ class SpatialBeamDecoder {
         } else {
             0
         }
-        if (!literalInPersonal && !literalIsAllCaps && effectiveLiteralFreq in 1..45 &&
-            (aggressiveness == AutocorrectAggressiveness.MEDIUM || aggressiveness == AutocorrectAggressiveness.MAXIMUM)
-        ) {
+        if (!literalInPersonal && !literalIsAllCaps && effectiveLiteralFreq in 1..45) {
             val rareOverride = findUltraCommonNeighborOverride(
                 literalWord = literalWord,
                 literalFreq = effectiveLiteralFreq,
@@ -868,47 +867,20 @@ class SpatialBeamDecoder {
             if (rareOverride != null) return rareOverride
         }
 
+        // Known words (e.g. "скрой") are never overwritten outside the ultra-common neighbor guard above.
+        if (literalIsKnown) return null
         if (topCandidate == null) return null
         if (topCandidate.word.any { it.isWhitespace() }) return null
         if (topCandidate.word.length !in minAllowedLen..maxAllowedLen) return null
         if (topCandidate.word.equals(literalWord, ignoreCase = true)) return null
 
-        val topScore = topCandidate.score
-        val litScore = literalCandidate?.score ?: -6.0
-        val margin = topScore - litScore
         val extraLen = (literalWord.length - 4).coerceAtLeast(0)
-
-        return when (aggressiveness) {
-            AutocorrectAggressiveness.OFF -> null
-            AutocorrectAggressiveness.MILD -> {
-                val minScore = -0.5 - extraLen * 0.25
-                if (!literalIsKnown && topScore > minScore && abs(topCandidate.word.length - literalWord.length) <= 1) {
-                    topCandidate.word
-                } else {
-                    null
-                }
-            }
-            AutocorrectAggressiveness.MEDIUM -> {
-                val lenDiff = abs(topCandidate.word.length - literalWord.length)
-                val minScore = -1.6 - extraLen * 0.45 + if (lenDiff >= 2) 2.0 else 0.0
-                if (!literalIsKnown && topScore > minScore && lenDiff <= 2) {
-                    topCandidate.word
-                } else if (literalIsKnown && !literalInPersonal && literalFreq < 35 && margin > 2.2 && topCandidate.word.length == literalWord.length) {
-                    topCandidate.word
-                } else {
-                    null
-                }
-            }
-            AutocorrectAggressiveness.MAXIMUM -> {
-                val minScore = -2.4 - extraLen * 0.55
-                if (!literalIsKnown && topScore > minScore) {
-                    topCandidate.word
-                } else if (literalIsKnown && !literalInPersonal && margin > 1.5 && topCandidate.word.length == literalWord.length) {
-                    topCandidate.word
-                } else {
-                    null
-                }
-            }
+        val lenDiff = abs(topCandidate.word.length - literalWord.length)
+        val minScore = -1.6 - extraLen * 0.45 + if (lenDiff >= 2) 2.0 else 0.0
+        return if (topCandidate.score > minScore && lenDiff <= 2) {
+            topCandidate.word
+        } else {
+            null
         }
     }
 
@@ -946,6 +918,7 @@ class SpatialBeamDecoder {
             val dy = (b1.centerY - b2.centerY) / geometry.averageKeyHeight.coerceAtLeast(1f)
             if ((dx * dx + dy * dy).toDouble() > NEIGHBOR_RADIUS_SQ) continue
 
+            // Require lowercase frequency so capitalized-only proper nouns never hijack lowercase words.
             val candFreq = dictionary.lookupFrequency(lowerW)
             if (candFreq >= 130 && candFreq >= literalFreq * 3.5 && candFreq > bestFreq) {
                 bestFreq = candFreq
@@ -994,64 +967,6 @@ class NextWordPredictor {
             .sortedByDescending { it.value }
             .take(limit)
             .map { it.key }
-    }
-}
-
-/**
- * Checks whether an unknown word is within 1 single-character edit (deletion, transposition,
- * or common-alphabet substitution/insertion) of a high-frequency word in the base dictionary.
- * Used to keep typos out of automatic personal-dictionary learning.
- */
-object CommonWordTypoGuard {
-    fun isOneEditFromCommonWord(
-        word: String,
-        dictionary: TrieDictionary?,
-        locale: String,
-        minFrequency: Int = 75,
-    ): Boolean {
-        if (dictionary == null || word.length < 3 || word.length > 24) return false
-        val lower = word.lowercase()
-        val alphabet = if (locale.equals("ru", ignoreCase = true)) {
-            "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"
-        } else {
-            "abcdefghijklmnopqrstuvwxyz"
-        }
-
-        // 1. Single deletion (user typed an extra letter: "приивет" -> "привет")
-        for (i in lower.indices) {
-            val cand = lower.removeRange(i, i + 1)
-            if (dictionary.lookupFrequency(cand) >= minFrequency) return true
-        }
-        // 2. Adjacent transposition ("првиет" -> "привет")
-        val chars = lower.toCharArray()
-        for (i in 0 until chars.lastIndex) {
-            val tmp = chars[i]
-            chars[i] = chars[i + 1]
-            chars[i + 1] = tmp
-            if (dictionary.lookupFrequency(String(chars)) >= minFrequency) return true
-            chars[i + 1] = chars[i]
-            chars[i] = tmp
-        }
-        // 3. Single substitution ("привкт" -> "привет")
-        for (i in chars.indices) {
-            val orig = chars[i]
-            for (ch in alphabet) {
-                if (ch == orig) continue
-                chars[i] = ch
-                if (dictionary.lookupFrequency(String(chars)) >= minFrequency) return true
-            }
-            chars[i] = orig
-        }
-        // 4. Single insertion (user skipped one letter: "привт" -> "привет")
-        val sb = StringBuilder(lower.length + 1)
-        for (i in 0..lower.length) {
-            for (ch in alphabet) {
-                sb.setLength(0)
-                sb.append(lower, 0, i).append(ch).append(lower, i, lower.length)
-                if (dictionary.lookupFrequency(sb.toString()) >= minFrequency) return true
-            }
-        }
-        return false
     }
 }
 

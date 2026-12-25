@@ -13,24 +13,18 @@ data class PersonalWordEntry(
 )
 
 /**
- * Smart personal dictionary with strict anti-typo protection:
- * - Default mode is manual-only (explicit one-tap `+ word` in suggestion bar or settings).
- * - Optional strict auto-learning promotes an unknown word only after 4 confirmed uses,
- *   ignoring short fragments (<3 chars), non-letter noise, and 1-edit typos of common words.
+ * Manual-only personal dictionary:
+ * - Words are added exclusively through explicit user actions (`+ word` banner or My Dictionary settings).
  * - Unwanted words can be removed or suppressed in one gesture.
  */
 class PersonalDictionary {
     companion object {
         const val SCHEMA_VERSION = 1
-        const val PROMOTION_THRESHOLD = 4
-        const val MIN_AUTO_LEARN_LENGTH = 3
-        private const val MAX_PENDING_PER_LOCALE = 200
         private const val MAX_BIGRAMS_PER_PREV = 24
     }
 
     private val wordsByLocale = HashMap<String, LinkedHashMap<String, PersonalWordEntry>>()
     private val blockedByLocale = HashMap<String, MutableSet<String>>()
-    private val pendingByLocale = HashMap<String, LinkedHashMap<String, Int>>()
     private val bigramsByLocale = HashMap<String, HashMap<String, LinkedHashMap<String, Int>>>()
 
     @Synchronized
@@ -38,7 +32,6 @@ class PersonalDictionary {
         val clean = normalize(word) ?: return false
         val loc = locale.lowercase()
         blockedByLocale[loc]?.remove(clean.lowercase())
-        pendingByLocale[loc]?.remove(clean.lowercase())
         val map = wordsByLocale.getOrPut(loc) { LinkedHashMap() }
         val key = clean.lowercase()
         val existing = map[key]
@@ -48,50 +41,6 @@ class PersonalDictionary {
             PersonalWordEntry(word = clean, locale = loc, frequency = 3, addedAtMs = nowMs)
         }
         return true
-    }
-
-    /**
-     * Records an unknown word when optional strict auto-learning is enabled.
-     * Never promotes short fragments (<3 chars), non-letter junk, blocked words, or
-     * 1-edit typos of common dictionary words. Returns true only when promoted.
-     */
-    @Synchronized
-    fun observeUnknownWord(
-        word: String,
-        locale: String,
-        isCloseToCommonWord: Boolean = false,
-        nowMs: Long = System.currentTimeMillis(),
-    ): Boolean {
-        val clean = normalize(word) ?: return false
-        if (clean.length < MIN_AUTO_LEARN_LENGTH) return false
-        if (!clean.all { it.isLetter() || it == '-' || it == '\'' }) return false
-        if (clean.startsWith('-') || clean.endsWith('-')) return false
-        if (isCloseToCommonWord) return false
-
-        val loc = locale.lowercase()
-        val key = clean.lowercase()
-
-        if (isBlocked(key, loc)) return false
-
-        val existing = wordsByLocale[loc]?.get(key)
-        if (existing != null) {
-            wordsByLocale[loc]!![key] = existing.copy(frequency = (existing.frequency + 1).coerceAtMost(10_000))
-            return false
-        }
-
-        val pending = pendingByLocale.getOrPut(loc) { LinkedHashMap() }
-        val count = (pending[key] ?: 0) + 1
-        if (count >= PROMOTION_THRESHOLD) {
-            pending.remove(key)
-            addExplicit(clean, loc, nowMs)
-            return true
-        }
-        pending[key] = count
-        while (pending.size > MAX_PENDING_PER_LOCALE) {
-            val oldest = pending.keys.firstOrNull() ?: break
-            pending.remove(oldest)
-        }
-        return false
     }
 
     @Synchronized
@@ -125,7 +74,6 @@ class PersonalDictionary {
         val loc = locale.lowercase()
         val key = clean.lowercase()
         wordsByLocale[loc]?.remove(key)
-        pendingByLocale[loc]?.remove(key)
         bigramsByLocale[loc]?.values?.forEach { it.remove(key) }
         if (suppressSystemSuggestion) {
             blockedByLocale.getOrPut(loc) { HashSet() }.add(key)
@@ -181,7 +129,6 @@ class PersonalDictionary {
     fun clearAll() {
         wordsByLocale.clear()
         blockedByLocale.clear()
-        pendingByLocale.clear()
         bigramsByLocale.clear()
     }
 

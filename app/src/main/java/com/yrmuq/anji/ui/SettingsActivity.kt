@@ -40,24 +40,23 @@ import androidx.lifecycle.lifecycleScope
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.color.DynamicColors
 import com.yrmuq.anji.R
-import com.yrmuq.anji.core.dict.DictionaryCatalog
 import com.yrmuq.anji.core.errors.AnjiException
 import com.yrmuq.anji.core.layout.KeyAction
 import com.yrmuq.anji.core.personal.PersonalDictionary
 import com.yrmuq.anji.core.plugin.PromptPreset
 import com.yrmuq.anji.core.typing.AdaptiveTouchProfile
-import com.yrmuq.anji.core.typing.AutocorrectAggressiveness
 import com.yrmuq.anji.data.AnjiPreferences
 import com.yrmuq.anji.data.AppLanguageMode
 import com.yrmuq.anji.data.AppThemeMode
 import com.yrmuq.anji.data.DictionaryRepository
-import com.yrmuq.anji.data.KeyboardHeightMode
 import com.yrmuq.anji.data.KeyboardSettings
-import com.yrmuq.anji.data.SoundProfile
 import com.yrmuq.anji.ime.KeySoundEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
 private enum class SettingsSection {
@@ -66,6 +65,7 @@ private enum class SettingsSection {
     APPEARANCE,
     SOUND_HAPTICS,
     DICTIONARIES,
+    PERSONAL_DICTIONARY,
     PLUGINS,
 }
 
@@ -80,7 +80,6 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var previewSoundEngine: KeySoundEngine
     private var settings = KeyboardSettings()
     private var personalDict = PersonalDictionary()
-    private var pendingImportLocale = "ru"
     private var currentSection = SettingsSection.HOME
 
     private lateinit var rootScroll: ScrollView
@@ -133,35 +132,6 @@ class SettingsActivity : AppCompatActivity() {
                 } catch (_: Exception) {
                     withContext(Dispatchers.Main) {
                         Toast.makeText(this@SettingsActivity, R.string.toast_backup_error, Toast.LENGTH_LONG).show()
-                    }
-                }
-            }
-        }
-
-    private val importDictFileLauncher =
-        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-            if (uri == null) return@registerForActivityResult
-            lifecycleScope.launch(Dispatchers.IO) {
-                try {
-                    val name = uri.lastPathSegment?.substringAfterLast('/') ?: "imported.dict"
-                    contentResolver.openInputStream(uri)?.use { stream ->
-                        dictRepo.importFromStream(stream, name, pendingImportLocale)
-                    } ?: throw IllegalStateException("Cannot open stream")
-                    withContext(Dispatchers.Main) {
-                        refreshInstalledDicts()
-                        Toast.makeText(this@SettingsActivity, R.string.toast_dict_installed, Toast.LENGTH_SHORT).show()
-                    }
-                } catch (e: AnjiException) {
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(
-                            this@SettingsActivity,
-                            getString(R.string.toast_error_code, e.errorCode.code),
-                            Toast.LENGTH_LONG,
-                        ).show()
-                    }
-                } catch (_: Exception) {
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(this@SettingsActivity, R.string.toast_dict_error, Toast.LENGTH_LONG).show()
                     }
                 }
             }
@@ -224,9 +194,7 @@ class SettingsActivity : AppCompatActivity() {
             this,
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
-                    if (currentSection != SettingsSection.HOME) {
-                        openSection(SettingsSection.HOME)
-                    } else {
+                    if (!navigateBackSection()) {
                         isEnabled = false
                         onBackPressedDispatcher.onBackPressed()
                     }
@@ -245,7 +213,9 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        personalDict = runCatching { preferences.loadPersonalDictionary() }.getOrDefault(personalDict)
         refreshSetupStatus()
+        refreshPersonalList()
     }
 
     override fun onDestroy() {
@@ -254,11 +224,24 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
-        if (item.itemId == android.R.id.home && currentSection != SettingsSection.HOME) {
-            openSection(SettingsSection.HOME)
+        if (item.itemId == android.R.id.home && navigateBackSection()) {
             return true
         }
         return super.onOptionsItemSelected(item)
+    }
+
+    private fun navigateBackSection(): Boolean {
+        return when (currentSection) {
+            SettingsSection.HOME -> false
+            SettingsSection.PERSONAL_DICTIONARY -> {
+                openSection(SettingsSection.DICTIONARIES)
+                true
+            }
+            else -> {
+                openSection(SettingsSection.HOME)
+                true
+            }
+        }
     }
 
     private fun openSection(section: SettingsSection) {
@@ -283,6 +266,7 @@ class SettingsActivity : AppCompatActivity() {
             SettingsSection.APPEARANCE -> getString(R.string.cat_appearance)
             SettingsSection.SOUND_HAPTICS -> getString(R.string.cat_sound_haptics)
             SettingsSection.DICTIONARIES -> getString(R.string.cat_dictionaries)
+            SettingsSection.PERSONAL_DICTIONARY -> getString(R.string.section_personal_dict)
             SettingsSection.PLUGINS -> getString(R.string.cat_plugins)
         }
 
@@ -300,6 +284,16 @@ class SettingsActivity : AppCompatActivity() {
             }
             SettingsSection.DICTIONARIES -> {
                 contentContainer.addView(buildDictionariesCard())
+                contentContainer.addView(
+                    buildCategoryRow(
+                        getString(R.string.section_personal_dict),
+                        getString(R.string.section_personal_dict_sub),
+                    ) {
+                        openSection(SettingsSection.PERSONAL_DICTIONARY)
+                    }
+                )
+            }
+            SettingsSection.PERSONAL_DICTIONARY -> {
                 contentContainer.addView(buildPersonalDictionaryCard())
             }
             SettingsSection.PLUGINS -> {
@@ -323,7 +317,6 @@ class SettingsActivity : AppCompatActivity() {
             })
         }
 
-        // Test typing field lives at the very bottom of the main settings list (not inside General).
         contentContainer.addView(buildTestInputCard())
     }
 
@@ -453,38 +446,12 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun buildTypingCard(): View = makeCard(getString(R.string.section_typing)) { box ->
-        val aggLabels = listOf(
-            getString(R.string.aggr_off),
-            getString(R.string.aggr_mild),
-            getString(R.string.aggr_medium),
-            getString(R.string.aggr_maximum),
-        )
-        val aggValues = listOf(
-            AutocorrectAggressiveness.OFF,
-            AutocorrectAggressiveness.MILD,
-            AutocorrectAggressiveness.MEDIUM,
-            AutocorrectAggressiveness.MAXIMUM,
-        )
-        box.addView(
-            makeSpinnerRow(
-                getString(R.string.label_aggressiveness),
-                aggLabels,
-                aggValues.indexOf(settings.aggressiveness),
-            ) { idx ->
-                updateSettings { it.copy(aggressiveness = aggValues[idx]) }
-            }
-        )
-
-        box.addView(makeSwitchRow(getString(R.string.label_double_space), settings.doubleSpacePeriod) { checked ->
-            updateSettings { it.copy(doubleSpacePeriod = checked) }
-        })
-
         box.addView(Button(this).apply {
             text = getString(R.string.btn_reset_touch_profile)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(8) }
+            )
             setOnClickListener {
                 val empty = AdaptiveTouchProfile()
                 runCatching { preferences.saveAdaptiveTouchProfile(empty) }
@@ -515,16 +482,6 @@ class SettingsActivity : AppCompatActivity() {
                 updateSettings { it.copy(themeMode = mode) }
                 applyThemeMode(mode)
             }
-        })
-
-        val heightLabels = listOf(
-            getString(R.string.height_compact),
-            getString(R.string.height_normal),
-            getString(R.string.height_tall),
-        )
-        val heightValues = listOf(KeyboardHeightMode.COMPACT, KeyboardHeightMode.NORMAL, KeyboardHeightMode.TALL)
-        box.addView(makeSpinnerRow(getString(R.string.label_height), heightLabels, heightValues.indexOf(settings.heightMode)) { idx ->
-            updateSettings { it.copy(heightMode = heightValues[idx]) }
         })
 
         val langLabels = listOf(
@@ -561,30 +518,6 @@ class SettingsActivity : AppCompatActivity() {
             updateSettings { it.copy(soundEnabled = checked) }
         })
 
-        val profileLabels = listOf(
-            getString(R.string.sound_profile_akko),
-            getString(R.string.sound_profile_system),
-        )
-        val profileValues = listOf(SoundProfile.AKKO_LAVENDERS, SoundProfile.SYSTEM)
-        box.addView(
-            makeSpinnerRow(
-                getString(R.string.label_sound_profile),
-                profileLabels,
-                profileValues.indexOf(settings.soundProfile),
-            ) { idx ->
-                val profile = profileValues[idx]
-                updateSettings { it.copy(soundProfile = profile) }
-                previewSoundEngine.playKeypress(
-                    profile = profile,
-                    volumePercent = settings.soundVolume.coerceAtLeast(35),
-                    playOverHeadphones = true,
-                    action = KeyAction.CHARACTER,
-                    keyXRatio = 0.5f,
-                    ignoreHeadphonesForPreview = true,
-                )
-            }
-        )
-
         box.addView(
             makeSliderRow(
                 label = getString(R.string.label_sound_volume),
@@ -592,29 +525,13 @@ class SettingsActivity : AppCompatActivity() {
                 onChanged = { pct -> updateSettings { it.copy(soundVolume = pct) } },
                 onReleasePreview = { pct ->
                     previewSoundEngine.playKeypress(
-                        profile = settings.soundProfile,
                         volumePercent = pct,
-                        playOverHeadphones = true,
                         action = KeyAction.CHARACTER,
                         keyXRatio = 0.5f,
-                        ignoreHeadphonesForPreview = true,
                     )
                 },
             )
         )
-
-        box.addView(
-            makeSwitchRow(getString(R.string.label_sound_headphones), settings.soundPlayOverHeadphones) { checked ->
-                updateSettings { it.copy(soundPlayOverHeadphones = checked) }
-            }
-        )
-
-        box.addView(TextView(this).apply {
-            text = getString(R.string.hint_akko_sound_info)
-            textSize = 12.5f
-            alpha = 0.72f
-            setPadding(0, dp(8), 0, 0)
-        })
     }
 
     private fun triggerPreviewVibration(strength: Int) {
@@ -632,32 +549,15 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
-    // --- Section 4: Dictionaries ---
+    // --- Section 4: Dictionaries & Dedicated Personal Dictionary Screen ---
 
     private fun buildDictionariesCard(): View = makeCard(getString(R.string.section_dictionaries)) { box ->
         dictListContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         box.addView(dictListContainer)
         refreshInstalledDicts()
-
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(Button(this).apply {
-            text = getString(R.string.btn_import_dict_file)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
-            setOnClickListener { showImportDictLocalePicker() }
-        })
-        row.addView(Button(this).apply {
-            text = getString(R.string.btn_download_dict)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener { showDownloadDictDialog() }
-        })
-        box.addView(row)
     }
 
     private fun buildPersonalDictionaryCard(): View = makeCard(getString(R.string.section_personal_dict)) { box ->
-        box.addView(makeSwitchRow(getString(R.string.label_auto_learn_words), settings.autoLearnWords) { checked ->
-            updateSettings { it.copy(autoLearnWords = checked) }
-        })
-
         personalSearchInput = EditText(this).apply {
             hint = getString(R.string.hint_search_personal)
             addTextChangedListener(object : TextWatcher {
@@ -728,7 +628,7 @@ class SettingsActivity : AppCompatActivity() {
             })
             return
         }
-        for (entry in words.take(40)) {
+        for (entry in words.take(60)) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -782,104 +682,33 @@ class SettingsActivity : AppCompatActivity() {
         val container = dictListContainer ?: return
         container.removeAllViews()
         val list = dictRepo.listInstalled()
+        val formatter = SimpleDateFormat("dd.MM.yyyy", Locale.getDefault())
         for (info in list) {
+            val langTitle = when (info.locale.lowercase()) {
+                "ru" -> "Русский"
+                "en" -> "English"
+                else -> info.locale.uppercase()
+            }
+            val dateLabel = if (info.updatedAtEpochSeconds > 0L) {
+                getString(R.string.dict_updated_on, formatter.format(Date(info.updatedAtEpochSeconds * 1000L)))
+            } else {
+                getString(R.string.dict_updated_unknown)
+            }
             val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(4), 0, dp(4))
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(6), 0, dp(6))
             }
-            val mb = String.format("%.1f MB", info.sizeBytes / (1024.0 * 1024.0))
-            val tag = if (info.isCustomOverride) getString(R.string.dict_tag_custom) else getString(R.string.dict_tag_bundled)
             row.addView(TextView(this).apply {
-                text = "${info.locale.uppercase()} — ${info.sourceName} ($mb, $tag)"
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                text = langTitle
+                textSize = 15.5f
+                setTypeface(typeface, Typeface.BOLD)
             })
-            if (info.isCustomOverride) {
-                row.addView(Button(this).apply {
-                    text = getString(R.string.btn_reset)
-                    setOnClickListener {
-                        dictRepo.resetCustomDictionary(info.locale)
-                        refreshInstalledDicts()
-                    }
-                })
-            }
+            row.addView(TextView(this).apply {
+                text = dateLabel
+                textSize = 13f
+                alpha = 0.72f
+            })
             container.addView(row)
-        }
-    }
-
-    private fun showImportDictLocalePicker() {
-        val locales = arrayOf("ru", "en")
-        AlertDialog.Builder(this)
-            .setTitle(R.string.dialog_pick_locale)
-            .setItems(locales) { _, which ->
-                pendingImportLocale = locales[which]
-                importDictFileLauncher.launch(arrayOf("*/*"))
-            }
-            .show()
-    }
-
-    private fun showDownloadDictDialog() {
-        val titles = (DictionaryCatalog.entries.map { it.title } + getString(R.string.option_custom_url)).toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle(R.string.btn_download_dict)
-            .setItems(titles) { _, which ->
-                if (which < DictionaryCatalog.entries.size) {
-                    val entry = DictionaryCatalog.entries[which]
-                    startDictionaryDownload(entry.url, entry.locale)
-                } else {
-                    showCustomUrlDownloadDialog()
-                }
-            }
-            .show()
-    }
-
-    private fun showCustomUrlDownloadDialog() {
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val p = dp(16)
-            setPadding(p, p, p, p)
-        }
-        val urlInput = EditText(this).apply {
-            hint = "https://.../main_ru.dict"
-            inputType = InputType.TYPE_TEXT_VARIATION_URI
-        }
-        val localeInput = EditText(this).apply {
-            hint = "ru / en"
-            setText("ru")
-        }
-        layout.addView(urlInput)
-        layout.addView(localeInput)
-        AlertDialog.Builder(this)
-            .setTitle(R.string.option_custom_url)
-            .setView(layout)
-            .setPositiveButton(R.string.btn_download) { _, _ ->
-                startDictionaryDownload(
-                    urlInput.text?.toString().orEmpty(),
-                    localeInput.text?.toString()?.trim()?.lowercase().orEmpty().ifBlank { "ru" },
-                )
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
-    }
-
-    private fun startDictionaryDownload(url: String, locale: String) {
-        Toast.makeText(this, R.string.toast_dict_downloading, Toast.LENGTH_SHORT).show()
-        lifecycleScope.launch(Dispatchers.IO) {
-            try {
-                dictRepo.downloadFromUrl(url, locale)
-                withContext(Dispatchers.Main) {
-                    refreshInstalledDicts()
-                    Toast.makeText(this@SettingsActivity, R.string.toast_dict_installed, Toast.LENGTH_SHORT).show()
-                }
-            } catch (e: AnjiException) {
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(
-                        this@SettingsActivity,
-                        getString(R.string.toast_error_code, e.errorCode.code),
-                        Toast.LENGTH_LONG,
-                    ).show()
-                }
-            }
         }
     }
 

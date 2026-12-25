@@ -24,6 +24,9 @@ class DictionaryEngineTest {
     fun parsesRealPinnedRussianAndEnglishAospDictionaries() {
         val ru = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
         assertEquals("ru", ru.metadata.locale)
+        assertTrue("Expected non-zero update timestamp in RU dict header", ru.metadata.updatedAtEpochSeconds > 0L)
+        val ruHeaderMeta = assetFile("main_ru.dict").inputStream().use { AospBinaryDict.readMetadata(it, "main_ru.dict", "ru") }
+        assertEquals(ru.metadata.updatedAtEpochSeconds, ruHeaderMeta.updatedAtEpochSeconds)
         assertTrue(ru.lookupFrequency("привет") > 0)
         assertTrue(ru.lookupFrequency("приветом") > 0)
         assertTrue(ru.lookupFrequency("ёлка") > 0)
@@ -32,6 +35,7 @@ class DictionaryEngineTest {
 
         val en = AospBinaryDict.fromFile(assetFile("main_en.dict"), fallbackLocale = "en")
         assertEquals("en", en.metadata.locale)
+        assertTrue("Expected non-zero update timestamp in EN dict header", en.metadata.updatedAtEpochSeconds > 0L)
         assertTrue(en.lookupFrequency("hello") > 0)
         assertTrue(en.lookupFrequency("keyboard") > 0)
         val enNext = en.predictNextWords("good", 3).map { it.first }

@@ -5,13 +5,13 @@
     <string name="subtype_en">Английский (Anji)</string>
 
     <string name="cat_general">Основные</string>
-    <string name="cat_general_sub">Включение клавиатуры, автоисправление, точка по пробелу</string>
+    <string name="cat_general_sub">Включение клавиатуры и подстройка под промахи</string>
     <string name="cat_appearance">Оформление</string>
-    <string name="cat_appearance_sub">Material You, тема, высота клавиатуры, язык интерфейса</string>
+    <string name="cat_appearance_sub">Material You, тема, язык интерфейса</string>
     <string name="cat_sound_haptics">Звук и вибрация</string>
-    <string name="cat_sound_haptics_sub">Звук Akko Lavenders, громкость, сила вибрации</string>
+    <string name="cat_sound_haptics_sub">Громкость звука нажатий и сила вибрации</string>
     <string name="cat_dictionaries">Словари</string>
-    <string name="cat_dictionaries_sub">Языковые словари, скачивание, Мой словарь и перенос</string>
+    <string name="cat_dictionaries_sub">Языковые словари и Мой словарь</string>
     <string name="cat_plugins">Плагины</string>
     <string name="cat_plugins_sub">DeepSeek и пресеты промптов</string>
 
@@ -24,31 +24,16 @@
     <string name="section_test_keyboard">Проверка клавиатуры</string>
     <string name="hint_test_input">Проверь набор, свайп-удаление и DeepSeek здесь…</string>
 
-    <string name="section_typing">Ввод и автоисправление</string>
-    <string name="label_aggressiveness">Сила автоисправления</string>
-    <string name="aggr_off">Выключено</string>
-    <string name="aggr_mild">Мягко</string>
-    <string name="aggr_medium">Средне</string>
-    <string name="aggr_maximum">Максимум</string>
-    <string name="label_height">Высота клавиатуры</string>
-    <string name="height_compact">Компактная</string>
-    <string name="height_normal">Обычная</string>
-    <string name="height_tall">Высокая</string>
-    <string name="label_double_space">Точка по двойному пробелу</string>
+    <string name="section_typing">Ввод</string>
     <string name="label_vibration">Вибрация при нажатии</string>
     <string name="label_vibration_strength">Сила вибрации</string>
     <string name="label_sound">Звук при нажатии</string>
     <string name="label_sound_volume">Громкость звука нажатий</string>
-    <string name="label_sound_profile">Звук клавиш</string>
-    <string name="sound_profile_akko">Akko Lavenders</string>
-    <string name="sound_profile_system">Системный</string>
-    <string name="label_sound_headphones">Играть в наушниках и по Bluetooth</string>
-    <string name="hint_akko_sound_info">Akko Lavenders использует 10 записей щелчков со случайным выбором, лёгким смещением тона и панорамой, чтобы звук не надоедал. Записи из Monkeytype / LeanType (GPL-3.0).</string>
     <string name="btn_reset_touch_profile">Сбросить подстройку под промахи</string>
     <string name="toast_touch_reset">Подстройка под промахи сброшена</string>
 
     <string name="section_personal_dict">Мой словарь</string>
-    <string name="label_auto_learn_words">Автоматически запоминать частые новые слова (строго)</string>
+    <string name="section_personal_dict_sub">Сохранённые слова, поиск, перенос и очистка</string>
     <string name="btn_clear_personal">Очистить словарь</string>
     <string name="dialog_clear_personal_confirm">Удалить все сохранённые слова из «Моего словаря»?</string>
     <string name="toast_personal_cleared">Личный словарь очищен</string>
@@ -59,8 +44,6 @@
     <string name="btn_delete">Удалить</string>
     <string name="btn_edit">Изменить</string>
     <string name="btn_save">Сохранить</string>
-    <string name="btn_reset">Сбросить</string>
-    <string name="btn_download">Скачать</string>
     <string name="label_personal_empty">В личном словаре пока пусто</string>
     <string name="hint_new_word">Слово</string>
     <string name="toast_backup_exported">Личный словарь сохранён в файл</string>
@@ -68,15 +51,8 @@
     <string name="toast_backup_error">Не удалось сохранить или загрузить файл словаря</string>
 
     <string name="section_dictionaries">Словари и языки</string>
-    <string name="dict_tag_bundled">встроен</string>
-    <string name="dict_tag_custom">свой</string>
-    <string name="btn_import_dict_file">Импорт файла</string>
-    <string name="btn_download_dict">Скачать</string>
-    <string name="dialog_pick_locale">Выбери язык словаря</string>
-    <string name="option_custom_url">Своя ссылка…</string>
-    <string name="toast_dict_downloading">Загружаю словарь…</string>
-    <string name="toast_dict_installed">Словарь установлен</string>
-    <string name="toast_dict_error">Не удалось установить словарь</string>
+    <string name="dict_updated_on">Обновлён %1$s</string>
+    <string name="dict_updated_unknown">Встроен</string>
 
     <string name="section_deepseek">Плагин DeepSeek</string>
     <string name="label_deepseek_enable">Включить плагин DeepSeek</string>
@@ -92,13 +68,18 @@
     <string name="hint_preset_prompt">Промпт, который отправится вместе с текстом…</string>
 
     <string name="section_appearance">Внешний вид и язык</string>
-    <string name="label_material_you">Material You (цвета обоев)</string>
+    <string name="label_material_you">Material You</string>
     <string name="label_theme">Тема</string>
     <string name="theme_system">Системная</string>
     <string name="theme_light">Светлая</string>
     <string name="theme_dark">Тёмная</string>
     <string name="label_app_language">Язык интерфейса</string>
     <string name="lang_system">Системный</string>
+
+    <string name="cd_toggle_tools">Панель инструментов</string>
+    <string name="cd_select_all">Выделить всё</string>
+    <string name="cd_copy">Скопировать</string>
+    <string name="cd_paste">Вставить</string>
 
     <string name="ime_undo_plugin">Вернуть</string>
     <string name="ime_word_saved">Сохранено: %1$s</string>

@@ -2,13 +2,9 @@ package com.yrmuq.anji.ime
 
 import android.content.Context
 import android.media.AudioAttributes
-import android.media.AudioDeviceInfo
-import android.media.AudioManager
 import android.media.SoundPool
-import android.os.Build
 import android.os.SystemClock
 import com.yrmuq.anji.core.layout.KeyAction
-import com.yrmuq.anji.data.SoundProfile
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
@@ -21,7 +17,7 @@ data class SoundPlayParams(
 )
 
 /**
- * Pure anti-fatigue audio variation planner inspired by LeanType's CustomSoundManager:
+ * Anti-fatigue audio variation planner inspired by LeanType's CustomSoundManager:
  * - Picks randomly among multi-recorded switch samples without repeating the exact previous index
  * - Applies subtle random pitch jitter and slightly deeper tone for space/enter/backspace
  * - Modulates volume slightly during fast typing bursts (<140 ms between taps)
@@ -108,8 +104,6 @@ class KeySoundEngine(context: Context) {
     private val readySamples = Collections.newSetFromMap(ConcurrentHashMap<Int, Boolean>())
     private var soundPool: SoundPool? = null
     private var sampleIds: IntArray = IntArray(0)
-    private var lastHeadphoneCheckMs: Long = 0L
-    private var headphonesConnectedCached: Boolean = false
 
     companion object {
         private val AKKO_SAMPLE_PATHS = (1..10).map { "sounds/akko_lavenders/keypress_default_$it.ogg" }
@@ -144,31 +138,11 @@ class KeySoundEngine(context: Context) {
     }
 
     fun playKeypress(
-        profile: SoundProfile,
         volumePercent: Int,
-        playOverHeadphones: Boolean,
         action: KeyAction,
         keyXRatio: Float,
-        ignoreHeadphonesForPreview: Boolean = false,
     ) {
         if (volumePercent <= 0) return
-        if (!ignoreHeadphonesForPreview && !playOverHeadphones && isHeadphonesOrBluetoothConnected()) {
-            return
-        }
-
-        if (profile == SoundProfile.SYSTEM) {
-            val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-            val vol = (volumePercent.coerceIn(0, 100) / 100f)
-            val fx = when (action) {
-                KeyAction.SPACE -> AudioManager.FX_KEYPRESS_SPACEBAR
-                KeyAction.BACKSPACE -> AudioManager.FX_KEYPRESS_DELETE
-                KeyAction.ENTER -> AudioManager.FX_KEYPRESS_RETURN
-                else -> AudioManager.FX_KEYPRESS_STANDARD
-            }
-            am.playSoundEffect(fx, vol)
-            return
-        }
-
         if (soundPool == null) warmUp()
         val pool = soundPool ?: return
         val params = planner.plan(
@@ -190,34 +164,5 @@ class KeySoundEngine(context: Context) {
         soundPool = null
         sampleIds = IntArray(0)
         readySamples.clear()
-    }
-
-    private fun isHeadphonesOrBluetoothConnected(): Boolean {
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastHeadphoneCheckMs < 1500L) return headphonesConnectedCached
-        lastHeadphoneCheckMs = now
-        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        headphonesConnectedCached = if (am == null) {
-            false
-        } else {
-            runCatching {
-                am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { dev ->
-                    when (dev.type) {
-                        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
-                        AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
-                        AudioDeviceInfo.TYPE_HEARING_AID,
-                        AudioDeviceInfo.TYPE_WIRED_HEADSET,
-                        AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-                        AudioDeviceInfo.TYPE_USB_HEADSET -> true
-                        else -> (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                            (dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                                dev.type == AudioDeviceInfo.TYPE_BLE_SPEAKER)) ||
-                            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                dev.type == AudioDeviceInfo.TYPE_BLE_BROADCAST)
-                    }
-                }
-            }.getOrDefault(false)
-        }
-        return headphonesConnectedCached
     }
 }

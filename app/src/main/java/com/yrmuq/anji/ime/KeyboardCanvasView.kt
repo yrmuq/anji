@@ -163,13 +163,6 @@ class KeyboardCanvasView @JvmOverloads constructor(
             field = value
             invalidate()
         }
-    var heightScale: Float = 1.0f
-        set(value) {
-            if (field != value) {
-                field = value
-                requestLayout()
-            }
-        }
 
     private var rows: List<List<KeySpec>> = emptyList()
     var geometry: LayoutGeometry = LayoutGeometry(0f, 0f, emptyList())
@@ -253,7 +246,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val measuredW = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
         // Scale keyboard grid height directly from screen width using exact reference ratio (0.5167 * W).
-        val desiredH = (measuredW * LayoutBuilder.GRID_HEIGHT_RATIO * heightScale).toInt().coerceAtLeast(1)
+        val desiredH = (measuredW * LayoutBuilder.GRID_HEIGHT_RATIO).toInt().coerceAtLeast(1)
         setMeasuredDimension(measuredW, desiredH)
     }
 

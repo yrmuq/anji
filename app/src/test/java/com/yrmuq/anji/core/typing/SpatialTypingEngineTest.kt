@@ -67,7 +67,7 @@ class SpatialTypingEngineTest {
             dictionary = ruDict,
             personalDictionary = personal,
             previousWord = null,
-            aggressiveness = AutocorrectAggressiveness.MEDIUM,
+            mode = AutocorrectMode.ABYSS,
         )
         assertEquals("привет", resMiss.autocorrectWord)
 
@@ -82,21 +82,21 @@ class SpatialTypingEngineTest {
             dictionary = ruDict,
             personalDictionary = personal,
             previousWord = null,
-            aggressiveness = AutocorrectAggressiveness.MEDIUM,
+            mode = AutocorrectMode.ABYSS,
         )
         assertEquals("привет", resSwap.autocorrectWord)
     }
 
     @Test
-    fun respectsAutocorrectOffAndStrictLanguageSeparation() {
+    fun enforcesStrictLanguageSeparationUnderAbyssMode() {
         val ruDict = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
         val enDict = AospBinaryDict.fromFile(assetFile("main_en.dict"), fallbackLocale = "en")
         val enGeom = enGeometry()
         val profile = AdaptiveTouchProfile()
         val personal = PersonalDictionary()
 
-        // Off mode never autocorrects even with obvious typo "helo"
-        val offRes = decoder.decode(
+        // Abyss corrects English neighbor typo ("helo" -> "help", adjacent 'o'/'p') on EN layout
+        val enTypo = decoder.decode(
             touches = "helo".map { tapFor(enGeom, it) },
             literalWord = "helo",
             locale = "en",
@@ -105,10 +105,9 @@ class SpatialTypingEngineTest {
             dictionary = enDict,
             personalDictionary = personal,
             previousWord = null,
-            aggressiveness = AutocorrectAggressiveness.OFF,
+            mode = AutocorrectMode.ABYSS,
         )
-        assertNull(offRes.autocorrectWord)
-        assertTrue(offRes.suggestions.any { it.word == "hello" })
+        assertEquals("help", enTypo.autocorrectWord)
 
         // Personal RU word must never leak into EN suggestions
         personal.addExplicit("анжиклава", "ru")
@@ -121,7 +120,7 @@ class SpatialTypingEngineTest {
             dictionary = enDict,
             personalDictionary = personal,
             previousWord = null,
-            aggressiveness = AutocorrectAggressiveness.MEDIUM,
+            mode = AutocorrectMode.ABYSS,
         )
         assertTrue(enRes.suggestions.none { it.word == "анжиклава" })
         assertTrue(ruDict.lookupFrequency("hello") == 0)
@@ -260,7 +259,7 @@ class SpatialTypingEngineTest {
             dictionary = ruDict,
             personalDictionary = personal,
             previousWord = null,
-            aggressiveness = AutocorrectAggressiveness.MAXIMUM,
+            mode = AutocorrectMode.ABYSS,
         )
         assertTrue(res.suggestions.none { it.word.any { ch -> ch.isWhitespace() } })
         assertTrue(res.autocorrectWord?.any { it.isWhitespace() } != true)
@@ -270,14 +269,6 @@ class SpatialTypingEngineTest {
         val gapY = mKey.bottom + 6f
         val resolved = geom.findKeyAt(mKey.centerX, gapY)
         assertEquals("м", resolved?.spec?.output)
-    }
-
-    @Test
-    fun commonWordTypoGuardRejectsOneEditTyposButAllowsGenuineNewWords() {
-        val ruDict = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
-        assertTrue(CommonWordTypoGuard.isOneEditFromCommonWord("привт", ruDict, "ru"))
-        assertTrue(CommonWordTypoGuard.isOneEditFromCommonWord("привкт", ruDict, "ru"))
-        assertTrue(!CommonWordTypoGuard.isOneEditFromCommonWord("анжиклава", ruDict, "ru"))
     }
 
     @Test
@@ -297,7 +288,7 @@ class SpatialTypingEngineTest {
             dictionary = ruDict,
             personalDictionary = personal,
             previousWord = null,
-            aggressiveness = AutocorrectAggressiveness.MAXIMUM,
+            mode = AutocorrectMode.ABYSS,
         )
         assertTrue(
             "Every suggestion must stay within -2..+2 length of 'клав': ${shortRes.suggestions.map { it.word }}",
@@ -320,7 +311,7 @@ class SpatialTypingEngineTest {
             dictionary = customDict,
             personalDictionary = personal,
             previousWord = null,
-            aggressiveness = AutocorrectAggressiveness.MEDIUM,
+            mode = AutocorrectMode.ABYSS,
         )
         assertEquals("привет", neighborRes.autocorrectWord)
         assertEquals("привет", neighborRes.suggestions.first().word)
@@ -343,7 +334,7 @@ class SpatialTypingEngineTest {
             dictionary = ruDict,
             personalDictionary = personal,
             previousWord = null,
-            aggressiveness = AutocorrectAggressiveness.MEDIUM,
+            mode = AutocorrectMode.ABYSS,
         )
         assertEquals("же", deRes.autocorrectWord)
 
@@ -358,7 +349,7 @@ class SpatialTypingEngineTest {
                 dictionary = ruDict,
                 personalDictionary = personal,
                 previousWord = null,
-                aggressiveness = AutocorrectAggressiveness.MEDIUM,
+                mode = AutocorrectMode.ABYSS,
             )
             assertNull("Common word '$common' should not be replaced (got ${res.autocorrectWord})", res.autocorrectWord)
         }
@@ -374,7 +365,7 @@ class SpatialTypingEngineTest {
             dictionary = ruDict,
             personalDictionary = personal,
             previousWord = null,
-            aggressiveness = AutocorrectAggressiveness.MEDIUM,
+            mode = AutocorrectMode.ABYSS,
         )
         assertNull(savedRes.autocorrectWord)
 
@@ -390,7 +381,7 @@ class SpatialTypingEngineTest {
                 dictionary = ruDict,
                 personalDictionary = personal,
                 previousWord = null,
-                aggressiveness = AutocorrectAggressiveness.MEDIUM,
+                mode = AutocorrectMode.ABYSS,
             )
         }
         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
@@ -436,7 +427,7 @@ class SpatialTypingEngineTest {
                 dictionary = ruDict,
                 personalDictionary = personal,
                 previousWord = null,
-                aggressiveness = AutocorrectAggressiveness.MEDIUM,
+                mode = AutocorrectMode.ABYSS,
             ).autocorrectWord
         }
 
@@ -449,6 +440,29 @@ class SpatialTypingEngineTest {
         assertEquals("теперь", decodeRu("тепер"))
         assertEquals("очень", decodeRu("очен"))
         assertEquals("делать", decodeRu("делат"))
+
+        // Known lowercase word "скрой" must never be hijacked by proper noun "Сарой" even with slight drift toward 'а'
+        val skroyTouches = listOf(
+            tapFor(ruGeom, 'с'),
+            tapFor(ruGeom, 'к', dyRatio = 0.35f),
+            tapFor(ruGeom, 'р'),
+            tapFor(ruGeom, 'о'),
+            tapFor(ruGeom, 'й'),
+        )
+        val skroyRes = decoder.decode(
+            touches = skroyTouches,
+            literalWord = "скрой",
+            locale = "ru",
+            geometry = ruGeom,
+            adaptiveProfile = profile,
+            dictionary = ruDict,
+            personalDictionary = personal,
+            previousWord = null,
+            mode = AutocorrectMode.ABYSS,
+        )
+        assertNull("Valid word 'скрой' must not be replaced by proper noun (got ${skroyRes.autocorrectWord})", skroyRes.autocorrectWord)
+        assertEquals(0, ruDict.lookupFrequency("сарой"))
+        assertTrue(ruDict.lookupFrequency("Сарой") > 0)
 
         // Hyphenated words & neighbor miss + missing hyphen ("Чттто" -> "Что-то")
         assertEquals("что-то", decodeRu("чтото"))
@@ -479,7 +493,7 @@ class SpatialTypingEngineTest {
             dictionary = enDict,
             personalDictionary = personal,
             previousWord = null,
-            aggressiveness = AutocorrectAggressiveness.MEDIUM,
+            mode = AutocorrectMode.ABYSS,
         )
         assertEquals("don't", enRes.autocorrectWord)
     }

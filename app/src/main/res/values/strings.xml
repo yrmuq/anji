@@ -5,13 +5,13 @@
     <string name="subtype_en">English (Anji)</string>
 
     <string name="cat_general">General</string>
-    <string name="cat_general_sub">Keyboard activation, autocorrection, double-space period</string>
+    <string name="cat_general_sub">Keyboard activation, touch offset reset</string>
     <string name="cat_appearance">Appearance</string>
-    <string name="cat_appearance_sub">Material You, theme, height, interface language</string>
+    <string name="cat_appearance_sub">Material You, theme, interface language</string>
     <string name="cat_sound_haptics">Sound &amp; Vibration</string>
-    <string name="cat_sound_haptics_sub">Akko Lavenders sound, volume, vibration strength</string>
+    <string name="cat_sound_haptics_sub">Keypress volume and vibration strength</string>
     <string name="cat_dictionaries">Dictionaries</string>
-    <string name="cat_dictionaries_sub">Language packs, downloads, My Dictionary and backup</string>
+    <string name="cat_dictionaries_sub">Language dictionaries and My Dictionary</string>
     <string name="cat_plugins">Plugins</string>
     <string name="cat_plugins_sub">DeepSeek and prompt presets</string>
 
@@ -24,31 +24,16 @@
     <string name="section_test_keyboard">Test Keyboard</string>
     <string name="hint_test_input">Test typing, swipe-delete, and DeepSeek here…</string>
 
-    <string name="section_typing">Typing &amp; Autocorrection</string>
-    <string name="label_aggressiveness">Autocorrect strength</string>
-    <string name="aggr_off">Off</string>
-    <string name="aggr_mild">Mild</string>
-    <string name="aggr_medium">Medium</string>
-    <string name="aggr_maximum">Maximum</string>
-    <string name="label_height">Keyboard height</string>
-    <string name="height_compact">Compact</string>
-    <string name="height_normal">Normal</string>
-    <string name="height_tall">Tall</string>
-    <string name="label_double_space">Double-space inserts period</string>
+    <string name="section_typing">Typing</string>
     <string name="label_vibration">Vibrate on keypress</string>
     <string name="label_vibration_strength">Vibration strength</string>
     <string name="label_sound">Sound on keypress</string>
     <string name="label_sound_volume">Keypress sound volume</string>
-    <string name="label_sound_profile">Keypress sound</string>
-    <string name="sound_profile_akko">Akko Lavenders</string>
-    <string name="sound_profile_system">System default</string>
-    <string name="label_sound_headphones">Play over headphones &amp; Bluetooth</string>
-    <string name="hint_akko_sound_info">Akko Lavenders uses 10 switch recordings with subtle pitch, speed, and stereo variation so clicks stay natural. Audio from Monkeytype / LeanType (GPL-3.0).</string>
     <string name="btn_reset_touch_profile">Reset learned tap offsets</string>
     <string name="toast_touch_reset">Learned tap offsets reset</string>
 
     <string name="section_personal_dict">My Dictionary</string>
-    <string name="label_auto_learn_words">Auto-learn repeated new words (strict)</string>
+    <string name="section_personal_dict_sub">Saved words, search, backup and clear</string>
     <string name="btn_clear_personal">Clear My Dictionary</string>
     <string name="dialog_clear_personal_confirm">Remove all saved words from My Dictionary?</string>
     <string name="toast_personal_cleared">My Dictionary cleared</string>
@@ -59,8 +44,6 @@
     <string name="btn_delete">Delete</string>
     <string name="btn_edit">Edit</string>
     <string name="btn_save">Save</string>
-    <string name="btn_reset">Reset</string>
-    <string name="btn_download">Download</string>
     <string name="label_personal_empty">No personal words yet</string>
     <string name="hint_new_word">Word</string>
     <string name="toast_backup_exported">Personal dictionary exported</string>
@@ -68,15 +51,8 @@
     <string name="toast_backup_error">Could not export or import backup</string>
 
     <string name="section_dictionaries">Dictionaries &amp; Languages</string>
-    <string name="dict_tag_bundled">bundled</string>
-    <string name="dict_tag_custom">custom</string>
-    <string name="btn_import_dict_file">Import file</string>
-    <string name="btn_download_dict">Download</string>
-    <string name="dialog_pick_locale">Select target language</string>
-    <string name="option_custom_url">Custom URL…</string>
-    <string name="toast_dict_downloading">Downloading dictionary…</string>
-    <string name="toast_dict_installed">Dictionary installed</string>
-    <string name="toast_dict_error">Could not install dictionary</string>
+    <string name="dict_updated_on">Updated %1$s</string>
+    <string name="dict_updated_unknown">Bundled</string>
 
     <string name="section_deepseek">DeepSeek Plugin</string>
     <string name="label_deepseek_enable">Enable DeepSeek plugin</string>
@@ -92,13 +68,18 @@
     <string name="hint_preset_prompt">Prompt sent with your text…</string>
 
     <string name="section_appearance">Appearance &amp; Language</string>
-    <string name="label_material_you">Material You (wallpaper colors)</string>
+    <string name="label_material_you">Material You</string>
     <string name="label_theme">Theme</string>
     <string name="theme_system">System</string>
     <string name="theme_light">Light</string>
     <string name="theme_dark">Dark</string>
     <string name="label_app_language">App language</string>
     <string name="lang_system">System</string>
+
+    <string name="cd_toggle_tools">Toggle tools</string>
+    <string name="cd_select_all">Select all</string>
+    <string name="cd_copy">Copy</string>
+    <string name="cd_paste">Paste</string>
 
     <string name="ime_undo_plugin">Undo</string>
     <string name="ime_word_saved">Saved: %1$s</string>

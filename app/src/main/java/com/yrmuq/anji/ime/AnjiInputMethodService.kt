@@ -1,9 +1,9 @@
 package com.yrmuq.anji.ime
 
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
-import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
@@ -46,9 +46,9 @@ import com.yrmuq.anji.core.plugin.PromptPreset
 import com.yrmuq.anji.core.typing.AdaptiveTouchProfile
 import com.yrmuq.anji.core.typing.AdjacentWordExtractor
 import com.yrmuq.anji.core.typing.AutoCapsResolver
+import com.yrmuq.anji.core.typing.AutocorrectMode
 import com.yrmuq.anji.core.typing.AutocorrectUndoTracker
 import com.yrmuq.anji.core.typing.BackspaceUndoAction
-import com.yrmuq.anji.core.typing.CommonWordTypoGuard
 import com.yrmuq.anji.core.typing.LastAutoCorrection
 import com.yrmuq.anji.core.typing.SpatialBeamDecoder
 import com.yrmuq.anji.core.typing.TouchSample
@@ -87,7 +87,6 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     private var activeLayer = KeyboardLayer.LETTERS
     private var shiftState = ShiftState.OFF
     private var lastShiftTapMs = 0L
-    private var lastSpaceTapMs = 0L
 
     private var isSensitiveField = false
     private val currentTouches = ArrayList<TouchSample>()
@@ -103,6 +102,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     private var lastPersistMs = 0L
     private var swipeBaseCursor: Int = -1
     private var isPluginBusy = false
+    private var isToolbarExpanded = false
     private var ignoreSelectionResetUntilMs = 0L
     private var editorHasComposingSpan = false
     private var activeEnterIcon = EnterKeyIcon.NEWLINE
@@ -110,7 +110,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     private var pendingIdleSaveWord: String? = null
 
     companion object {
-        private const val SAVE_BANNER_DELAY_MS = 1000L
+        private const val SAVE_BANNER_DELAY_MS = 300L
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -120,10 +120,15 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
     private lateinit var rootContainer: LinearLayout
     private lateinit var suggestionStrip: LinearLayout
-    private lateinit var settingsShortcutButton: TextView
+    private lateinit var toolbarToggleButton: TopBarIconButton
     private lateinit var suggestionSlotsContainer: LinearLayout
+    private lateinit var expandedToolsContainer: LinearLayout
+    private lateinit var toolSettingsButton: TopBarIconButton
+    private lateinit var toolSelectAllButton: TopBarIconButton
+    private lateinit var toolCopyButton: TopBarIconButton
+    private lateinit var toolDeepSeekButton: TopBarIconButton
+    private lateinit var pasteButton: TopBarIconButton
     private lateinit var presetMenuContainer: LinearLayout
-    private lateinit var pluginButton: TextView
     private lateinit var keyboardView: KeyboardCanvasView
     private lateinit var bottomGestureSpacer: View
     private var lastBottomInsetPx: Int = 0
@@ -197,18 +202,20 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             setPadding(outerMarginPx, topPadPx, outerMarginPx, topBottomPadPx)
         }
 
-        settingsShortcutButton = TextView(this).apply {
-            text = "›"
-            gravity = Gravity.CENTER
-            typeface = Typeface.DEFAULT_BOLD
-            setTextSize(TypedValue.COMPLEX_UNIT_PX, screenW * 0.056f)
-            contentDescription = getString(R.string.app_name)
+        val chipGapPx = (screenW * 0.014f).toInt()
+
+        toolbarToggleButton = TopBarIconButton(this, TopBarIcon.CHEVRON_RIGHT).apply {
+            contentDescription = getString(R.string.cd_toggle_tools)
             layoutParams = LinearLayout.LayoutParams(topChipSizePx, topChipSizePx).apply {
-                marginEnd = (screenW * 0.0111f).toInt()
+                marginEnd = chipGapPx
             }
-            setOnClickListener { openAnjiSettings() }
+            setOnClickListener {
+                isToolbarExpanded = !isToolbarExpanded
+                if (!isToolbarExpanded) hidePresetMenu()
+                updateTopBarModeVisual()
+            }
         }
-        suggestionStrip.addView(settingsShortcutButton)
+        suggestionStrip.addView(toolbarToggleButton)
 
         suggestionSlotsContainer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -217,28 +224,56 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         }
         suggestionStrip.addView(suggestionSlotsContainer)
 
-        pluginButton = TextView(this).apply {
-            text = deepSeekPlugin.shortBadge
-            gravity = Gravity.CENTER
-            typeface = Typeface.DEFAULT_BOLD
-            setTextSize(TypedValue.COMPLEX_UNIT_PX, screenW * 0.036f)
-            minWidth = topChipSizePx
-            setPadding((screenW * 0.020f).toInt(), 0, (screenW * 0.020f).toInt(), 0)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                topChipSizePx,
-            ).apply {
-                marginStart = (screenW * 0.0111f).toInt()
+        expandedToolsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+        }
+
+        toolSettingsButton = TopBarIconButton(this, TopBarIcon.SETTINGS).apply {
+            contentDescription = getString(R.string.app_name)
+            layoutParams = LinearLayout.LayoutParams(topChipSizePx, topChipSizePx).apply { marginEnd = chipGapPx }
+            setOnClickListener {
+                collapseToolbar()
+                openAnjiSettings()
             }
+        }
+        toolSelectAllButton = TopBarIconButton(this, TopBarIcon.SELECT_ALL).apply {
+            contentDescription = getString(R.string.cd_select_all)
+            layoutParams = LinearLayout.LayoutParams(topChipSizePx, topChipSizePx).apply { marginEnd = chipGapPx }
+            setOnClickListener { handleSelectAllAction() }
+        }
+        toolCopyButton = TopBarIconButton(this, TopBarIcon.COPY).apply {
+            contentDescription = getString(R.string.cd_copy)
+            layoutParams = LinearLayout.LayoutParams(topChipSizePx, topChipSizePx).apply { marginEnd = chipGapPx }
+            setOnClickListener { handleCopyAction() }
+        }
+        toolDeepSeekButton = TopBarIconButton(this, TopBarIcon.DEEPSEEK).apply {
+            contentDescription = getString(R.string.section_deepseek)
+            layoutParams = LinearLayout.LayoutParams(topChipSizePx, topChipSizePx).apply { marginEnd = chipGapPx }
             setOnClickListener { onPluginButtonClicked() }
         }
-        suggestionStrip.addView(pluginButton)
+
+        expandedToolsContainer.addView(toolSettingsButton)
+        expandedToolsContainer.addView(toolSelectAllButton)
+        expandedToolsContainer.addView(toolCopyButton)
+        expandedToolsContainer.addView(toolDeepSeekButton)
+        suggestionStrip.addView(expandedToolsContainer)
+
+        pasteButton = TopBarIconButton(this, TopBarIcon.PASTE).apply {
+            contentDescription = getString(R.string.cd_paste)
+            layoutParams = LinearLayout.LayoutParams(topChipSizePx, topChipSizePx).apply {
+                marginStart = chipGapPx
+            }
+            setOnClickListener { handlePasteAction() }
+        }
+        suggestionStrip.addView(pasteButton)
         rootContainer.addView(suggestionStrip)
 
-        // KeyboardCanvasView measures its own height directly from screen width (0.5167 * W * heightScale)
+        // KeyboardCanvasView measures its own height directly from screen width (0.5167 * W)
         keyboardView = KeyboardCanvasView(this).apply {
             listener = this@AnjiInputMethodService
-            heightScale = settings.heightMode.heightScale
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -335,6 +370,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         lastPluginReplacement = null
         revertedUnknownWord = null
         pendingIdleSaveWord = null
+        isToolbarExpanded = false
         cancelPendingBannerTimer()
         hidePresetMenu()
 
@@ -445,7 +481,6 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             soundEngine.warmUp()
         }
         if (::keyboardView.isInitialized) {
-            keyboardView.heightScale = settings.heightMode.heightScale
             applyThemeAndLayout()
             renderSuggestionBar()
         }
@@ -461,7 +496,6 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         keyboardView.shiftState = shiftState
         keyboardView.enterKeyIcon = activeEnterIcon
         keyboardView.spaceLanguageLabel = activePack.displayName
-        keyboardView.heightScale = settings.heightMode.heightScale
         keyboardView.setRows(
             when (activeLayer) {
                 KeyboardLayer.LETTERS -> activePack.letterRows
@@ -477,19 +511,66 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             refreshBottomInsetsFromWindow()
             updateBottomSpacerHeight()
         }
-        if (::settingsShortcutButton.isInitialized) {
-            settingsShortcutButton.setTextColor(palette.keyText)
-            settingsShortcutButton.background = GradientDrawable().apply {
-                setColor(palette.keyAction)
-                cornerRadius = cornerRadiusPx
+        if (::toolbarToggleButton.isInitialized) {
+            val stdButtons = listOf(toolbarToggleButton, toolSettingsButton, toolSelectAllButton, toolCopyButton, pasteButton)
+            for (btn in stdButtons) {
+                btn.backgroundColorValue = palette.keyAction
+                btn.iconColorValue = palette.keyText
+                btn.cornerRadiusPx = cornerRadiusPx
             }
+            toolDeepSeekButton.cornerRadiusPx = cornerRadiusPx
+            updateTopBarModeVisual(palette)
         }
         window?.window?.let { win ->
             @Suppress("DEPRECATION")
             win.navigationBarColor = palette.background
             WindowCompat.getInsetsController(win, win.decorView).isAppearanceLightNavigationBars = !isNight
         }
+    }
+
+    private fun collapseToolbar() {
+        if (isToolbarExpanded) {
+            isToolbarExpanded = false
+            hidePresetMenu()
+            updateTopBarModeVisual()
+        }
+    }
+
+    private fun updateTopBarModeVisual(palette: KeyboardPalette = resolvePalette()) {
+        if (!::toolbarToggleButton.isInitialized) return
+        toolbarToggleButton.flipHorizontally = isToolbarExpanded
+        suggestionSlotsContainer.visibility = if (isToolbarExpanded) View.GONE else View.VISIBLE
+        expandedToolsContainer.visibility = if (isToolbarExpanded) View.VISIBLE else View.GONE
         updatePluginButtonVisual(palette)
+    }
+
+    private fun handleSelectAllAction() {
+        val ic = currentInputConnection ?: return
+        commitComposingAsIs(ic)
+        ic.performContextMenuAction(android.R.id.selectAll)
+    }
+
+    private fun handleCopyAction() {
+        val ic = currentInputConnection ?: return
+        commitComposingAsIs(ic)
+        ic.performContextMenuAction(android.R.id.copy)
+        collapseToolbar()
+    }
+
+    private fun handlePasteAction() {
+        val ic = currentInputConnection ?: return
+        val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        val clip = cm.primaryClip ?: return
+        if (clip.itemCount <= 0) return
+        val text = clip.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        if (text.isEmpty()) return
+        commitComposingAsIs(ic)
+        markInternalEditWindow()
+        ic.commitText(text, 1)
+        lastAutoCorrection = null
+        pendingIdleSaveWord = null
+        syncAutoShift(ic)
+        refreshSuggestionsAsync()
     }
 
     private fun isNightModeActive(): Boolean {
@@ -508,22 +589,20 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     }
 
     private fun updatePluginButtonVisual(palette: KeyboardPalette) {
+        if (!::toolDeepSeekButton.isInitialized) return
         val visible = deepSeekPlugin.isVisible(isSensitiveField)
-        pluginButton.visibility = if (visible) View.VISIBLE else View.GONE
-        pluginButton.text = if (isPluginBusy) "…" else deepSeekPlugin.shortBadge
-        pluginButton.isEnabled = !isPluginBusy
-        pluginButton.setTextColor(if (isPluginBusy) palette.keyText else palette.keyAccentContent)
-        val bg = GradientDrawable().apply {
-            setColor(if (isPluginBusy) palette.keyPressed else palette.keyAccent)
-            cornerRadius = 8f * resources.displayMetrics.density
-        }
-        pluginButton.background = bg
+        toolDeepSeekButton.visibility = if (visible) View.VISIBLE else View.GONE
+        toolDeepSeekButton.isEnabled = !isPluginBusy
+        toolDeepSeekButton.isBusy = isPluginBusy
+        toolDeepSeekButton.backgroundColorValue = if (isPluginBusy) palette.keyPressed else palette.keyAccent
+        toolDeepSeekButton.iconColorValue = if (isPluginBusy) palette.keyText else palette.keyAccentContent
     }
 
     // --- KeyboardCanvasView.Listener ---
 
     override fun onKeyTap(spec: KeySpec, touchX: Float, touchY: Float, geometry: LayoutGeometry) {
         val ic = currentInputConnection ?: return
+        collapseToolbar()
         hidePresetMenu()
 
         when (spec.action) {
@@ -672,9 +751,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         }
         if (settings.soundEnabled && settings.soundVolume > 0) {
             soundEngine.playKeypress(
-                profile = settings.soundProfile,
                 volumePercent = settings.soundVolume,
-                playOverHeadphones = settings.soundPlayOverHeadphones,
                 action = action,
                 keyXRatio = keyXRatio,
             )
@@ -750,22 +827,6 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     }
 
     private fun handleSpaceTap(ic: android.view.inputmethod.InputConnection) {
-        val now = System.currentTimeMillis()
-        if (composingText.isEmpty() && settings.doubleSpacePeriod && (now - lastSpaceTapMs) < 380L) {
-            val before = ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
-            if (before.length == 2 && before[1] == ' ' && before[0].isLetterOrDigit()) {
-                ic.finishComposingText()
-                ic.deleteSurroundingText(1, 0)
-                ic.commitText(". ", 1)
-                lastSpaceTapMs = 0L
-                previousWord = null
-                syncAutoShift(ic)
-                refreshSuggestionsAsync()
-                return
-            }
-        }
-        lastSpaceTapMs = now
-
         if (composingText.isNotEmpty()) {
             commitWithAutocorrectIfNeeded(ic, trailingSeparator = " ")
         } else {
@@ -953,14 +1014,11 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         val loc = activePack.code
         val dict = if (!isSensitiveField) dictionaryRepo.getDictionary(loc) else null
 
-        // Resolve autocorrect synchronously right on word boundary using warm trie cache (no async race, zero wasted work per letter).
-        val corrected = if (!isSensitiveField && original.length >= 2 &&
-            settings.aggressiveness != com.yrmuq.anji.core.typing.AutocorrectAggressiveness.OFF
-        ) {
+        // Resolve Abyss autocorrect synchronously right on word boundary using warm trie cache.
+        val corrected = if (!isSensitiveField && original.length >= 2) {
             val litFreq = dict?.lookupFrequency(original) ?: 0
             val litPersonal = personalDictionary.contains(original, loc)
-            val skipDecode = litPersonal ||
-                (litFreq >= 100 && settings.aggressiveness != com.yrmuq.anji.core.typing.AutocorrectAggressiveness.MAXIMUM)
+            val skipDecode = litPersonal || litFreq >= 100
             if (skipDecode) {
                 null
             } else {
@@ -973,7 +1031,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                     dictionary = dict,
                     personalDictionary = personalDictionary,
                     previousWord = previousWord,
-                    aggressiveness = settings.aggressiveness,
+                    mode = AutocorrectMode.ABYSS,
                 ).autocorrectWord
             }
         } else {
@@ -1017,10 +1075,6 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                     pendingIdleSaveWord = null
                 } else {
                     pendingIdleSaveWord = if (committed.length >= 2) committed else null
-                    if (settings.autoLearnWords) {
-                        val isTypo = CommonWordTypoGuard.isOneEditFromCommonWord(committed, dict, loc)
-                        personalDictionary.observeUnknownWord(committed, loc, isCloseToCommonWord = isTypo)
-                    }
                 }
             }
 
@@ -1211,6 +1265,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         when (val action = deepSeekPlugin.resolveTrigger(isSensitiveField)) {
             PluginTriggerAction.Unavailable -> return
             is PluginTriggerAction.RunImmediately -> {
+                collapseToolbar()
                 hidePresetMenu()
                 runDeepSeekPreset(action.preset)
             }
@@ -1247,6 +1302,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                     bgColor = palette.keyNormal,
                     textColor = palette.keyText,
                 ) {
+                    collapseToolbar()
                     hidePresetMenu()
                     runDeepSeekPreset(preset)
                 }

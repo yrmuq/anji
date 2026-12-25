@@ -15,6 +15,7 @@ data class DictMetadata(
     val formatVersion: Int,
     val wordCountHint: Int = 0,
     val sourceName: String = "",
+    val updatedAtEpochSeconds: Long = 0L,
 )
 
 data class TrieNode(
@@ -76,6 +77,51 @@ class AospBinaryDict private constructor(
             return fromBytes(bytes, sourceName = sourceName, fallbackLocale = fallbackLocale)
         }
 
+        fun readMetadata(input: InputStream, sourceName: String = "", fallbackLocale: String = ""): DictMetadata {
+            val prefix = ByteArray(12)
+            var read = 0
+            while (read < prefix.size) {
+                val n = input.read(prefix, read, prefix.size - read)
+                if (n <= 0) break
+                read += n
+            }
+            if (read < 12) {
+                throw AnjiException(AnjiErrorCode.DICT_BINARY_PARSE, "Dictionary header is too small ($read bytes)")
+            }
+            val magic = readIntBE(prefix, 0)
+            if (magic != MAGIC) {
+                throw AnjiException(
+                    AnjiErrorCode.DICT_BINARY_PARSE,
+                    "Invalid .dict magic: 0x${magic.toUInt().toString(16)}",
+                )
+            }
+            val version = readUShortBE(prefix, 4)
+            val headerSize = readIntBE(prefix, 8)
+            if (headerSize < 12 || headerSize > 65_536) {
+                throw AnjiException(AnjiErrorCode.DICT_BINARY_PARSE, "Invalid .dict header size: $headerSize")
+            }
+            val headerBytes = ByteArray(headerSize)
+            System.arraycopy(prefix, 0, headerBytes, 0, 12)
+            var pos = 12
+            while (pos < headerSize) {
+                val n = input.read(headerBytes, pos, headerSize - pos)
+                if (n <= 0) break
+                pos += n
+            }
+            val attrs = parseHeaderAttributes(headerBytes, 12, pos)
+            val localeRaw = attrs["locale"].orEmpty().ifBlank { fallbackLocale }
+            val normalizedLocale = localeRaw.substringBefore('_').substringBefore('-').lowercase()
+            val description = attrs["description"].orEmpty().ifBlank { sourceName }
+            val updatedAt = attrs["date"]?.toLongOrNull() ?: 0L
+            return DictMetadata(
+                locale = normalizedLocale,
+                description = description,
+                formatVersion = version,
+                sourceName = sourceName,
+                updatedAtEpochSeconds = updatedAt,
+            )
+        }
+
         fun fromBytes(bytes: ByteArray, sourceName: String = "", fallbackLocale: String = ""): AospBinaryDict {
             if (bytes.size < 16) {
                 throw AnjiException(AnjiErrorCode.DICT_BINARY_PARSE, "Dictionary file is too small (${bytes.size} bytes)")
@@ -106,6 +152,7 @@ class AospBinaryDict private constructor(
             val localeRaw = attrs["locale"].orEmpty().ifBlank { fallbackLocale }
             val normalizedLocale = localeRaw.substringBefore('_').substringBefore('-').lowercase()
             val description = attrs["description"].orEmpty().ifBlank { sourceName }
+            val updatedAt = attrs["date"]?.toLongOrNull() ?: 0L
 
             return AospBinaryDict(
                 data = bytes,
@@ -115,6 +162,7 @@ class AospBinaryDict private constructor(
                     description = description,
                     formatVersion = version,
                     sourceName = sourceName,
+                    updatedAtEpochSeconds = updatedAt,
                 ),
             )
         }
@@ -273,11 +321,6 @@ class AospBinaryDict private constructor(
         if (lower != word) {
             val lNode = lookupNode(lower)
             if (lNode != null && lNode.frequency > 0) return lNode.frequency
-        }
-        val cap = lower.replaceFirstChar { it.uppercaseChar() }
-        if (cap != word && cap != lower) {
-            val cNode = lookupNode(cap)
-            if (cNode != null && cNode.frequency > 0) return cNode.frequency
         }
         return 0
     }
@@ -554,29 +597,4 @@ class TextWordlistDict private constructor(
             )
         }
     }
-}
-
-data class RemoteDictionaryEntry(
-    val locale: String,
-    val title: String,
-    val url: String,
-    val fileName: String,
-)
-
-object DictionaryCatalog {
-    const val UPSTREAM_RAW_MAIN =
-        "https://codeberg.org/Helium314/aosp-dictionaries/raw/branch/main/dictionaries"
-
-    val entries: List<RemoteDictionaryEntry> = listOf(
-        RemoteDictionaryEntry("ru", "Русский (расширенный, .dict)", "$UPSTREAM_RAW_MAIN/main_ru__experimental.dict", "main_ru.dict"),
-        RemoteDictionaryEntry("ru", "Русский (компактный, .dict)", "$UPSTREAM_RAW_MAIN/main_ru.dict", "main_ru_compact.dict"),
-        RemoteDictionaryEntry("en", "English US (расширенный, .dict)", "$UPSTREAM_RAW_MAIN/main_en_us__experimental.dict", "main_en.dict"),
-        RemoteDictionaryEntry("en", "English UK (.dict)", "$UPSTREAM_RAW_MAIN/main_en_gb__experimental.dict", "main_en_gb.dict"),
-        RemoteDictionaryEntry("de", "Deutsch (.dict)", "$UPSTREAM_RAW_MAIN/main_de.dict", "main_de.dict"),
-        RemoteDictionaryEntry("fr", "Français (.dict)", "$UPSTREAM_RAW_MAIN/main_fr.dict", "main_fr.dict"),
-        RemoteDictionaryEntry("es", "Español (.dict)", "$UPSTREAM_RAW_MAIN/main_es.dict", "main_es.dict"),
-        RemoteDictionaryEntry("uk", "Українська (.dict)", "$UPSTREAM_RAW_MAIN/main_uk__experimental.dict", "main_uk.dict"),
-        RemoteDictionaryEntry("pl", "Polski (.dict)", "$UPSTREAM_RAW_MAIN/main_pl.dict", "main_pl.dict"),
-        RemoteDictionaryEntry("tr", "Türkçe (.dict)", "$UPSTREAM_RAW_MAIN/main_tr.dict", "main_tr.dict"),
-    )
 }

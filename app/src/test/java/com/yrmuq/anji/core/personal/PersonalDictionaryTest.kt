@@ -10,28 +10,16 @@ import org.junit.Test
 class PersonalDictionaryTest {
 
     @Test
-    fun protectsAgainstTyposFragmentsAndRequiresFourConfirmedUses() {
+    fun addsWordsExplicitlyAndClearsAllCleanly() {
         val dict = PersonalDictionary()
-
-        // Short fragments (<3 chars) and 1-edit typos of common words are never auto-learned
-        repeat(6) {
-            assertFalse(dict.observeUnknownWord("пр", "ru"))
-            assertFalse(dict.observeUnknownWord("привт", "ru", isCloseToCommonWord = true))
-        }
-        assertFalse(dict.contains("пр", "ru"))
-        assertFalse(dict.contains("привт", "ru"))
-
-        // Valid new word stays pending for first 3 uses and promotes on 4th
-        assertFalse(dict.observeUnknownWord("анжиклава", "ru"))
-        assertFalse(dict.observeUnknownWord("анжиклава", "ru"))
-        assertFalse(dict.observeUnknownWord("анжиклава", "ru"))
-        assertFalse(dict.contains("анжиклава", "ru"))
-        assertTrue(dict.observeUnknownWord("анжиклава", "ru"))
-        assertTrue(dict.contains("анжиклава", "ru"))
-
-        // Explicit one-tap save still adds immediately
+        assertTrue(dict.addExplicit("анжиклава", "ru"))
         assertTrue(dict.addExplicit("дипсик", "ru"))
+        assertTrue(dict.contains("анжиклава", "ru"))
         assertTrue(dict.contains("дипсик", "ru"))
+
+        dict.clearAll()
+        assertFalse(dict.contains("анжиклава", "ru"))
+        assertTrue(dict.allWords().isEmpty())
     }
 
     @Test
