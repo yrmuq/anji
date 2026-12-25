@@ -148,4 +148,16 @@ class SpatialTypingEngineTest {
         val (adjRestoredX, _) = restored.adjustTouch("en", rawX, hBounds.centerY, geom, 'h')
         assertEquals(adjX, adjRestoredX, 0.5f)
     }
+
+    @Test
+    fun englishSecondRowIsCenteredWithEqualKeyWidths() {
+        val geom = enGeometry()
+        val q = geom.keyForChar('q')!!
+        val a = geom.keyForChar('a')!!
+        val l = geom.keyForChar('l')!!
+        assertEquals(q.width, a.width, 0.5f)
+        assertEquals(q.width, l.width, 0.5f)
+        assertEquals(q.width * 0.5f, a.left, 1.0f)
+        assertEquals(1080f - q.width * 0.5f, l.right, 1.0f)
+    }
 }

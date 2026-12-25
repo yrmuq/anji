@@ -4,9 +4,12 @@
     <string name="subtype_ru">Русский (Anji)</string>
     <string name="subtype_en">Английский (Anji)</string>
 
-    <string name="section_setup">Настройка клавиатуры</string>
-    <string name="btn_enable_ime">Включить Anji</string>
-    <string name="btn_choose_ime">Выбрать клавиатуру</string>
+    <string name="section_setup">Включение клавиатуры</string>
+    <string name="status_ime_not_enabled">Шаг 1: включи Anji в системных настройках клавиатур</string>
+    <string name="status_ime_enabled_not_selected">Шаг 2: Anji включена — выбери её основной клавиатурой</string>
+    <string name="status_ime_active">Клавиатура Anji включена и активна</string>
+    <string name="btn_enable_ime">Перейти к включению клавиатуры</string>
+    <string name="btn_choose_ime">Выбрать Anji основной клавиатурой</string>
     <string name="hint_test_input">Проверь набор, свайп-удаление и DeepSeek здесь…</string>
 
     <string name="section_typing">Ввод и автоисправление</string>
@@ -67,6 +70,7 @@
     <string name="hint_preset_prompt">Промпт, который отправится вместе с текстом…</string>
 
     <string name="section_appearance">Внешний вид и язык</string>
+    <string name="label_material_you">Material You (цвета обоев)</string>
     <string name="label_theme">Тема</string>
     <string name="theme_system">Системная</string>
     <string name="theme_light">Светлая</string>

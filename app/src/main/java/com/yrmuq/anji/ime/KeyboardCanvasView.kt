@@ -4,13 +4,16 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
+import androidx.core.content.ContextCompat
 import com.yrmuq.anji.core.gesture.BackspaceSwipeController
 import com.yrmuq.anji.core.layout.KeyAction
 import com.yrmuq.anji.core.layout.KeyBounds
@@ -30,6 +33,7 @@ data class KeyboardPalette(
     val keyNormal: Int,
     val keyAction: Int,
     val keyAccent: Int,
+    val keyAccentContent: Int,
     val keyPressed: Int,
     val keyText: Int,
     val keyHintText: Int,
@@ -39,30 +43,76 @@ data class KeyboardPalette(
 ) {
     companion object {
         val LIGHT = KeyboardPalette(
-            background = Color.parseColor("#ECEFF4"),
+            background = Color.parseColor("#EFECEB"),
             keyNormal = Color.parseColor("#FFFFFF"),
-            keyAction = Color.parseColor("#D8DEE9"),
-            keyAccent = Color.parseColor("#2563EB"),
-            keyPressed = Color.parseColor("#CBD5E1"),
-            keyText = Color.parseColor("#0F172A"),
-            keyHintText = Color.parseColor("#64748B"),
-            popupBg = Color.parseColor("#1E293B"),
+            keyAction = Color.parseColor("#DDD5D3"),
+            keyAccent = Color.parseColor("#F5D0CA"),
+            keyAccentContent = Color.parseColor("#3B1F1B"),
+            keyPressed = Color.parseColor("#CFC5C3"),
+            keyText = Color.parseColor("#1D1716"),
+            keyHintText = Color.parseColor("#6B5E5B"),
+            popupBg = Color.parseColor("#3B312F"),
             popupText = Color.parseColor("#FFFFFF"),
-            divider = Color.parseColor("#CBD5E1"),
+            divider = Color.parseColor("#D5CCC9"),
         )
 
         val DARK = KeyboardPalette(
-            background = Color.parseColor("#111418"),
-            keyNormal = Color.parseColor("#232830"),
-            keyAction = Color.parseColor("#1A1F26"),
-            keyAccent = Color.parseColor("#3B82F6"),
-            keyPressed = Color.parseColor("#364152"),
-            keyText = Color.parseColor("#F1F5F9"),
-            keyHintText = Color.parseColor("#94A3B8"),
-            popupBg = Color.parseColor("#334155"),
+            background = Color.parseColor("#1F1918"),
+            keyNormal = Color.parseColor("#332A28"),
+            keyAction = Color.parseColor("#4D3E3B"),
+            keyAccent = Color.parseColor("#F7D8D3"),
+            keyAccentContent = Color.parseColor("#381E1A"),
+            keyPressed = Color.parseColor("#5F4E4B"),
+            keyText = Color.parseColor("#F5ECEA"),
+            keyHintText = Color.parseColor("#B8AAA7"),
+            popupBg = Color.parseColor("#5B4A47"),
             popupText = Color.parseColor("#FFFFFF"),
-            divider = Color.parseColor("#2E3540"),
+            divider = Color.parseColor("#352B29"),
         )
+
+        fun resolve(context: Context, isDark: Boolean, dynamicColor: Boolean): KeyboardPalette {
+            if (!dynamicColor || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                return if (isDark) DARK else LIGHT
+            }
+            fun c(resId: Int): Int = ContextCompat.getColor(context, resId)
+            return if (isDark) {
+                KeyboardPalette(
+                    background = blend(c(android.R.color.system_neutral1_900), Color.BLACK, 0.22f),
+                    keyNormal = blend(c(android.R.color.system_neutral1_800), c(android.R.color.system_neutral2_900), 0.35f),
+                    keyAction = blend(c(android.R.color.system_neutral2_700), c(android.R.color.system_neutral2_800), 0.45f),
+                    keyAccent = c(android.R.color.system_accent1_100),
+                    keyAccentContent = c(android.R.color.system_accent1_900),
+                    keyPressed = c(android.R.color.system_neutral2_600),
+                    keyText = c(android.R.color.system_neutral1_50),
+                    keyHintText = c(android.R.color.system_neutral2_300),
+                    popupBg = c(android.R.color.system_neutral2_700),
+                    popupText = c(android.R.color.system_neutral1_50),
+                    divider = c(android.R.color.system_neutral2_800),
+                )
+            } else {
+                KeyboardPalette(
+                    background = c(android.R.color.system_neutral1_100),
+                    keyNormal = c(android.R.color.system_neutral1_0),
+                    keyAction = c(android.R.color.system_neutral2_200),
+                    keyAccent = c(android.R.color.system_accent1_200),
+                    keyAccentContent = c(android.R.color.system_accent1_900),
+                    keyPressed = c(android.R.color.system_neutral2_300),
+                    keyText = c(android.R.color.system_neutral1_900),
+                    keyHintText = c(android.R.color.system_neutral2_600),
+                    popupBg = c(android.R.color.system_accent1_700),
+                    popupText = c(android.R.color.system_neutral1_0),
+                    divider = c(android.R.color.system_neutral2_300),
+                )
+            }
+        }
+
+        private fun blend(a: Int, b: Int, ratio: Float): Int {
+            val inv = 1f - ratio
+            val r = (Color.red(a) * inv + Color.red(b) * ratio).toInt().coerceIn(0, 255)
+            val g = (Color.green(a) * inv + Color.green(b) * ratio).toInt().coerceIn(0, 255)
+            val bl = (Color.blue(a) * inv + Color.blue(b) * ratio).toInt().coerceIn(0, 255)
+            return Color.rgb(r, g, bl)
+        }
     }
 }
 
@@ -88,6 +138,11 @@ class KeyboardCanvasView @JvmOverloads constructor(
             invalidate()
         }
     var shiftState: ShiftState = ShiftState.OFF
+        set(value) {
+            field = value
+            invalidate()
+        }
+    var spaceLanguageLabel: String = "Русский"
         set(value) {
             field = value
             invalidate()
@@ -138,7 +193,6 @@ class KeyboardCanvasView @JvmOverloads constructor(
         override fun run() {
             if (!isBackspaceHold || backspaceSwipe.isSwiping) return
             backspaceRepeatCount++
-            // First 8 repeats erase by char, then accelerate to whole words.
             listener?.onBackspaceRepeat(deleteWord = backspaceRepeatCount > 8)
             val delay = if (backspaceRepeatCount > 8) 120L else 60L
             handler.postDelayed(this, delay)
@@ -149,13 +203,19 @@ class KeyboardCanvasView @JvmOverloads constructor(
     private val keyPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
-        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     }
-    private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textAlign = Paint.Align.RIGHT
+    private val iconStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val iconFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
     }
     private val popupPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rectF = RectF()
+    private val iconPath = Path()
 
     fun setRows(newRows: List<List<KeySpec>>) {
         rows = newRows
@@ -169,8 +229,8 @@ class KeyboardCanvasView @JvmOverloads constructor(
     }
 
     private fun recomputeGeometry() {
-        val hPad = 3f * density
-        val vPad = 4f * density
+        val hPad = 4f * density
+        val vPad = 3f * density
         geometry = LayoutBuilder.computeGeometry(
             rows = rows,
             totalWidth = width.toFloat(),
@@ -185,18 +245,20 @@ class KeyboardCanvasView @JvmOverloads constructor(
         bgPaint.color = palette.background
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
 
-        val keyInsetX = 2.5f * density
-        val keyInsetY = 4f * density
-        val cornerRadius = 7f * density
+        val keyInsetX = 2.4f * density
+        val keyInsetY = 4.6f * density
+        val cornerRadius = 8f * density
 
         for (kb in geometry.keys) {
             val isPressed = pressedKey == kb
-            val isAction = kb.spec.action != KeyAction.CHARACTER
+            val isBottomPunct = kb.spec.action == KeyAction.CHARACTER && (kb.spec.output == "," || kb.spec.output == ".")
+            val isTonalAction = isBottomPunct || (kb.spec.action != KeyAction.CHARACTER && kb.spec.action != KeyAction.SPACE)
+
             keyPaint.color = when {
                 isPressed -> palette.keyPressed
                 kb.spec.action == KeyAction.ENTER -> palette.keyAccent
                 kb.spec.action == KeyAction.SHIFT && shiftState != ShiftState.OFF -> palette.keyAccent
-                isAction -> palette.keyAction
+                isTonalAction -> palette.keyAction
                 else -> palette.keyNormal
             }
 
@@ -208,42 +270,35 @@ class KeyboardCanvasView @JvmOverloads constructor(
             )
             canvas.drawRoundRect(rectF, cornerRadius, cornerRadius, keyPaint)
 
-            // Main label
-            val displayLabel = displayLabelFor(kb.spec)
-            textPaint.color = when {
-                kb.spec.action == KeyAction.ENTER -> Color.WHITE
-                kb.spec.action == KeyAction.SHIFT && shiftState != ShiftState.OFF -> Color.WHITE
-                else -> palette.keyText
-            }
-            textPaint.textSize = when {
-                displayLabel.length > 2 -> 13.5f * density
-                kb.spec.action == KeyAction.SPACE -> 12f * density
-                else -> 20.5f * density
-            }
-            textPaint.typeface = if (kb.spec.action == KeyAction.SHIFT && shiftState == ShiftState.CAPS_LOCK) {
-                Typeface.DEFAULT_BOLD
-            } else {
-                Typeface.DEFAULT
-            }
-
-            val textY = rectF.centerY() - (textPaint.descent() + textPaint.ascent()) * 0.5f
-            canvas.drawText(displayLabel, rectF.centerX(), textY, textPaint)
-
-            // Corner hint for primary long-press variant
-            val firstHint = kb.spec.longPressChars.firstOrNull()
-            if (firstHint != null && kb.spec.action == KeyAction.CHARACTER) {
-                hintPaint.color = palette.keyHintText
-                hintPaint.textSize = 9.5f * density
-                canvas.drawText(
-                    firstHint,
-                    rectF.right - 4f * density,
-                    rectF.top + 11f * density,
-                    hintPaint,
-                )
+            val cx = rectF.centerX()
+            val cy = rectF.centerY()
+            when (kb.spec.action) {
+                KeyAction.SHIFT -> drawShiftIcon(canvas, cx, cy)
+                KeyAction.BACKSPACE -> drawBackspaceIcon(canvas, cx, cy, palette.keyText)
+                KeyAction.LANGUAGE_SWITCH -> drawGlobeIcon(canvas, cx, cy, palette.keyText)
+                KeyAction.ENTER -> drawEnterIcon(canvas, cx, cy, palette.keyAccentContent)
+                KeyAction.SPACE -> {
+                    textPaint.color = palette.keyHintText
+                    textPaint.textSize = 14f * density
+                    textPaint.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+                    val ty = cy - (textPaint.descent() + textPaint.ascent()) * 0.5f
+                    canvas.drawText(spaceLanguageLabel, cx, ty, textPaint)
+                }
+                else -> {
+                    val label = displayLabelFor(kb.spec)
+                    textPaint.color = palette.keyText
+                    textPaint.textSize = when {
+                        label.length > 2 -> 15f * density
+                        isBottomPunct -> 23f * density
+                        else -> 22.5f * density
+                    }
+                    textPaint.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+                    val ty = cy - (textPaint.descent() + textPaint.ascent()) * 0.5f
+                    canvas.drawText(label, cx, ty, textPaint)
+                }
             }
         }
 
-        // Draw long-press secondary character popup strip if open
         if (longPressChoices.isNotEmpty() && longPressOriginKey != null) {
             drawLongPressPopup(canvas, longPressOriginKey!!, longPressChoices, selectedLongPressIdx)
         } else if (showKeyPopup && pressedKey != null && pressedKey!!.spec.action == KeyAction.CHARACTER) {
@@ -251,9 +306,87 @@ class KeyboardCanvasView @JvmOverloads constructor(
         }
     }
 
+    private fun drawShiftIcon(canvas: Canvas, cx: Float, cy: Float) {
+        val color = if (shiftState != ShiftState.OFF) palette.keyAccentContent else palette.keyText
+        val s = 9.5f * density
+        iconPath.reset()
+        iconPath.moveTo(cx, cy - s * 0.95f)
+        iconPath.lineTo(cx + s * 0.95f, cy + s * 0.05f)
+        iconPath.lineTo(cx + s * 0.42f, cy + s * 0.05f)
+        iconPath.lineTo(cx + s * 0.42f, cy + s * 0.78f)
+        iconPath.lineTo(cx - s * 0.42f, cy + s * 0.78f)
+        iconPath.lineTo(cx - s * 0.42f, cy + s * 0.05f)
+        iconPath.lineTo(cx - s * 0.95f, cy + s * 0.05f)
+        iconPath.close()
+
+        if (shiftState == ShiftState.OFF) {
+            iconStrokePaint.color = color
+            iconStrokePaint.strokeWidth = 2.0f * density
+            canvas.drawPath(iconPath, iconStrokePaint)
+        } else {
+            iconFillPaint.color = color
+            canvas.drawPath(iconPath, iconFillPaint)
+            if (shiftState == ShiftState.CAPS_LOCK) {
+                iconStrokePaint.color = color
+                iconStrokePaint.strokeWidth = 2.1f * density
+                canvas.drawLine(cx - s * 0.52f, cy + s * 1.15f, cx + s * 0.52f, cy + s * 1.15f, iconStrokePaint)
+            }
+        }
+    }
+
+    private fun drawBackspaceIcon(canvas: Canvas, cx: Float, cy: Float, color: Int) {
+        val w = 11.5f * density
+        val h = 7.8f * density
+        iconStrokePaint.color = color
+        iconStrokePaint.strokeWidth = 1.9f * density
+
+        iconPath.reset()
+        iconPath.moveTo(cx - w, cy)
+        iconPath.lineTo(cx - w * 0.42f, cy - h)
+        iconPath.lineTo(cx + w * 0.92f, cy - h)
+        iconPath.lineTo(cx + w * 0.92f, cy + h)
+        iconPath.lineTo(cx - w * 0.42f, cy + h)
+        iconPath.close()
+        canvas.drawPath(iconPath, iconStrokePaint)
+
+        val xOff = w * 0.22f
+        val xr = 3.6f * density
+        canvas.drawLine(cx + xOff - xr, cy - xr, cx + xOff + xr, cy + xr, iconStrokePaint)
+        canvas.drawLine(cx + xOff + xr, cy - xr, cx + xOff - xr, cy + xr, iconStrokePaint)
+    }
+
+    private fun drawGlobeIcon(canvas: Canvas, cx: Float, cy: Float, color: Int) {
+        val r = 9.5f * density
+        iconStrokePaint.color = color
+        iconStrokePaint.strokeWidth = 1.7f * density
+        canvas.drawCircle(cx, cy, r, iconStrokePaint)
+        rectF.set(cx - r * 0.48f, cy - r, cx + r * 0.48f, cy + r)
+        canvas.drawOval(rectF, iconStrokePaint)
+        canvas.drawLine(cx - r, cy, cx + r, cy, iconStrokePaint)
+        canvas.drawLine(cx - r * 0.85f, cy - r * 0.45f, cx + r * 0.85f, cy - r * 0.45f, iconStrokePaint)
+        canvas.drawLine(cx - r * 0.85f, cy + r * 0.45f, cx + r * 0.85f, cy + r * 0.45f, iconStrokePaint)
+    }
+
+    private fun drawEnterIcon(canvas: Canvas, cx: Float, cy: Float, color: Int) {
+        val w = 9.5f * density
+        val h = 6.2f * density
+        iconStrokePaint.color = color
+        iconStrokePaint.strokeWidth = 2.1f * density
+
+        iconPath.reset()
+        iconPath.moveTo(cx + w * 0.85f, cy - h * 0.7f)
+        iconPath.lineTo(cx + w * 0.85f, cy + h * 0.35f)
+        iconPath.lineTo(cx - w * 0.85f, cy + h * 0.35f)
+        canvas.drawPath(iconPath, iconStrokePaint)
+
+        val ah = 4.2f * density
+        canvas.drawLine(cx - w * 0.85f, cy + h * 0.35f, cx - w * 0.85f + ah, cy + h * 0.35f - ah, iconStrokePaint)
+        canvas.drawLine(cx - w * 0.85f, cy + h * 0.35f, cx - w * 0.85f + ah, cy + h * 0.35f + ah, iconStrokePaint)
+    }
+
     private fun drawKeyPreviewPopup(canvas: Canvas, kb: KeyBounds) {
         val w = (kb.width * 1.25f).coerceAtLeast(42f * density)
-        val h = kb.height * 1.05f
+        val h = kb.height * 1.02f
         val left = (kb.centerX - w * 0.5f).coerceIn(4f * density, (width - w - 4f * density).coerceAtLeast(4f * density))
         val bottom = (kb.top - 4f * density).coerceAtLeast(h + 2f * density)
         val top = (bottom - h).coerceAtLeast(2f * density)
@@ -287,7 +420,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
                 rectF.set(cellLeft + 3f * density, top + 3f * density, cellLeft + cellW - 3f * density, top + cellH - 3f * density)
                 canvas.drawRoundRect(rectF, 7f * density, 7f * density, keyPaint)
             }
-            textPaint.color = palette.popupText
+            textPaint.color = if (idx == selected) palette.keyAccentContent else palette.popupText
             textPaint.textSize = 19f * density
             val ty = top + cellH * 0.5f - (textPaint.descent() + textPaint.ascent()) * 0.5f
             canvas.drawText(label, cellLeft + cellW * 0.5f, ty, textPaint)
@@ -296,8 +429,6 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
     private fun displayLabelFor(spec: KeySpec): String {
         return when (spec.action) {
-            KeyAction.SHIFT -> if (shiftState == ShiftState.CAPS_LOCK) "⇪" else "⇧"
-            KeyAction.SPACE -> "anji"
             KeyAction.CHARACTER -> applyShiftToDisplay(spec.label)
             else -> spec.label
         }
@@ -407,7 +538,6 @@ class KeyboardCanvasView @JvmOverloads constructor(
                 }
 
                 if (key != null) {
-                    // Use exact touch coordinates on release so spatial prediction gets true finger position!
                     listener?.onKeyTap(key.spec, x, y, geometry)
                 }
                 invalidate()

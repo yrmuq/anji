@@ -26,9 +26,9 @@ enum class AppLanguageMode {
 }
 
 enum class KeyboardHeightMode(val heightDp: Int) {
-    COMPACT(216),
-    NORMAL(248),
-    TALL(282),
+    COMPACT(236),
+    NORMAL(266),
+    TALL(298),
 }
 
 data class KeyboardSettings(
@@ -40,6 +40,7 @@ data class KeyboardSettings(
     val keyPopupEnabled: Boolean = true,
     val heightMode: KeyboardHeightMode = KeyboardHeightMode.NORMAL,
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val dynamicColorEnabled: Boolean = true,
     val appLanguage: AppLanguageMode = AppLanguageMode.SYSTEM,
     val deepSeek: DeepSeekConfig = DeepSeekConfig(),
 )
@@ -65,6 +66,7 @@ class AnjiPreferences(context: Context) {
         private const val KEY_KEY_POPUP = "key_popup_enabled"
         private const val KEY_HEIGHT_MODE = "height_mode"
         private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_DYNAMIC_COLOR = "dynamic_color_enabled"
         private const val KEY_APP_LANGUAGE = "app_language"
 
         private const val KEY_DS_ENABLED = "deepseek_enabled"
@@ -105,6 +107,7 @@ class AnjiPreferences(context: Context) {
                     prefs.getString(KEY_THEME_MODE, AppThemeMode.SYSTEM.name),
                     AppThemeMode.SYSTEM,
                 ),
+                dynamicColorEnabled = prefs.getBoolean(KEY_DYNAMIC_COLOR, true),
                 appLanguage = parseEnum(
                     prefs.getString(KEY_APP_LANGUAGE, AppLanguageMode.SYSTEM.name),
                     AppLanguageMode.SYSTEM,
@@ -135,6 +138,7 @@ class AnjiPreferences(context: Context) {
             .putBoolean(KEY_KEY_POPUP, settings.keyPopupEnabled)
             .putString(KEY_HEIGHT_MODE, settings.heightMode.name)
             .putString(KEY_THEME_MODE, settings.themeMode.name)
+            .putBoolean(KEY_DYNAMIC_COLOR, settings.dynamicColorEnabled)
             .putString(KEY_APP_LANGUAGE, settings.appLanguage.name)
             .putBoolean(KEY_DS_ENABLED, settings.deepSeek.enabled)
             .putString(KEY_DS_URL, settings.deepSeek.serverUrl)

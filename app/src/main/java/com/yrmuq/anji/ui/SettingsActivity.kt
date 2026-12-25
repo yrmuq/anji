@@ -25,8 +25,11 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.os.LocaleListCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.card.MaterialCardView
+import com.google.android.material.color.DynamicColors
 import com.yrmuq.anji.R
 import com.yrmuq.anji.core.dict.DictionaryCatalog
 import com.yrmuq.anji.core.errors.AnjiException
@@ -53,6 +56,7 @@ class SettingsActivity : AppCompatActivity() {
     private var personalDict = PersonalDictionary()
     private var pendingImportLocale = "ru"
 
+    private lateinit var setupStatusText: TextView
     private lateinit var personalListContainer: LinearLayout
     private lateinit var personalSearchInput: EditText
     private lateinit var dictListContainer: LinearLayout
@@ -140,18 +144,33 @@ class SettingsActivity : AppCompatActivity() {
         settings = runCatching { preferences.loadSettings() }.getOrDefault(KeyboardSettings())
         applyThemeMode(settings.themeMode)
         applyAppLanguage(settings.appLanguage)
+        if (settings.dynamicColorEnabled) {
+            DynamicColors.applyToActivityIfAvailable(this)
+        }
 
         super.onCreate(savedInstanceState)
         title = getString(R.string.app_name)
         personalDict = runCatching { preferences.loadPersonalDictionary() }.getOrDefault(PersonalDictionary())
 
-        val root = ScrollView(this)
+        val root = ScrollView(this).apply {
+            clipToPadding = false
+        }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val pad = dp(16)
             setPadding(pad, pad, pad, pad)
         }
         root.addView(content)
+
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or
+                    WindowInsetsCompat.Type.displayCutout() or
+                    WindowInsetsCompat.Type.ime()
+            )
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
 
         content.addView(buildSetupCard())
         content.addView(buildTypingCard())
@@ -163,23 +182,36 @@ class SettingsActivity : AppCompatActivity() {
         setContentView(root)
     }
 
+    override fun onResume() {
+        super.onResume()
+        refreshSetupStatus()
+    }
+
     private fun buildSetupCard(): View = makeCard(getString(R.string.section_setup)) { box ->
-        val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        btnRow.addView(Button(this).apply {
+        setupStatusText = TextView(this).apply {
+            setPadding(0, 0, 0, dp(10))
+        }
+        box.addView(setupStatusText)
+        refreshSetupStatus()
+
+        box.addView(Button(this).apply {
             text = getString(R.string.btn_enable_ime)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(8)
-            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(6) }
             setOnClickListener { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
         })
-        btnRow.addView(Button(this).apply {
+        box.addView(Button(this).apply {
             text = getString(R.string.btn_choose_ime)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
             setOnClickListener {
                 (getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager)?.showInputMethodPicker()
             }
         })
-        box.addView(btnRow)
 
         box.addView(EditText(this).apply {
             hint = getString(R.string.hint_test_input)
@@ -189,6 +221,22 @@ class SettingsActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(10) }
         })
+    }
+
+    private fun refreshSetupStatus() {
+        if (!::setupStatusText.isInitialized) return
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+        val isEnabled = imm?.enabledInputMethodList?.any { it.packageName == packageName } == true
+        val currentDefault = runCatching {
+            Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+        }.getOrNull().orEmpty()
+        val isActive = currentDefault.startsWith("$packageName/")
+
+        setupStatusText.text = when {
+            isEnabled && isActive -> getString(R.string.status_ime_active)
+            isEnabled -> getString(R.string.status_ime_enabled_not_selected)
+            else -> getString(R.string.status_ime_not_enabled)
+        }
     }
 
     private fun buildTypingCard(): View = makeCard(getString(R.string.section_typing)) { box ->
@@ -597,6 +645,13 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun buildAppearanceCard(): View = makeCard(getString(R.string.section_appearance)) { box ->
+        box.addView(makeSwitchRow(getString(R.string.label_material_you), settings.dynamicColorEnabled) { checked ->
+            if (checked != settings.dynamicColorEnabled) {
+                updateSettings { it.copy(dynamicColorEnabled = checked) }
+                recreate()
+            }
+        })
+
         val themeLabels = listOf(
             getString(R.string.theme_system),
             getString(R.string.theme_light),

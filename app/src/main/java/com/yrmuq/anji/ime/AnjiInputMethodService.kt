@@ -1,5 +1,6 @@
 package com.yrmuq.anji.ime
 
+import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.graphics.Color
@@ -24,6 +25,9 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import com.yrmuq.anji.R
 import com.yrmuq.anji.core.errors.AnjiException
 import com.yrmuq.anji.core.layout.KeyAction
@@ -46,6 +50,7 @@ import com.yrmuq.anji.data.AnjiPreferences
 import com.yrmuq.anji.data.AppThemeMode
 import com.yrmuq.anji.data.DictionaryRepository
 import com.yrmuq.anji.data.KeyboardSettings
+import com.yrmuq.anji.ui.SettingsActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -96,10 +101,13 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
     private lateinit var rootContainer: LinearLayout
     private lateinit var suggestionStrip: LinearLayout
+    private lateinit var settingsShortcutButton: TextView
     private lateinit var suggestionSlotsContainer: LinearLayout
     private lateinit var presetMenuContainer: LinearLayout
     private lateinit var pluginButton: TextView
     private lateinit var keyboardView: KeyboardCanvasView
+    private lateinit var bottomGestureSpacer: View
+    private var lastBottomInsetPx: Int = 0
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         reloadSettings()
@@ -149,16 +157,32 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         }
         rootContainer.addView(presetMenuContainer)
 
-        // Top suggestion bar: [3 suggestions / save / undo] + [rightmost AI plugin button]
+        // Top suggestion bar: [> settings button] + [3 suggestions / save / undo] + [rightmost AI plugin button]
         suggestionStrip = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                (44 * d).toInt(),
+                (48 * d).toInt(),
             )
-            setPadding((6 * d).toInt(), (4 * d).toInt(), (6 * d).toInt(), (4 * d).toInt())
+            setPadding((6 * d).toInt(), (6 * d).toInt(), (6 * d).toInt(), (4 * d).toInt())
         }
+
+        settingsShortcutButton = TextView(this).apply {
+            text = "›"
+            gravity = Gravity.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            contentDescription = getString(R.string.app_name)
+            layoutParams = LinearLayout.LayoutParams(
+                (36 * d).toInt(),
+                (36 * d).toInt(),
+            ).apply {
+                marginEnd = (6 * d).toInt()
+            }
+            setOnClickListener { openAnjiSettings() }
+        }
+        suggestionStrip.addView(settingsShortcutButton)
 
         suggestionSlotsContainer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -172,10 +196,10 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             gravity = Gravity.CENTER
             typeface = Typeface.DEFAULT_BOLD
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setPadding((12 * d).toInt(), (6 * d).toInt(), (12 * d).toInt(), (6 * d).toInt())
+            setPadding((11 * d).toInt(), (6 * d).toInt(), (11 * d).toInt(), (6 * d).toInt())
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-                (34 * d).toInt(),
+                (36 * d).toInt(),
             ).apply {
                 marginStart = (6 * d).toInt()
             }
@@ -193,9 +217,55 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         }
         rootContainer.addView(keyboardView)
 
+        // Comfortable bottom spacer so keys never collide with Android's gesture bar, collapse chevron, or system globe.
+        bottomGestureSpacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                computeBottomSpacerHeightPx(lastBottomInsetPx),
+            )
+        }
+        rootContainer.addView(bottomGestureSpacer)
+
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { _, insets ->
+            val navInsets = insets.getInsets(
+                WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.systemGestures()
+            )
+            lastBottomInsetPx = navInsets.bottom
+            updateBottomSpacerHeight()
+            insets
+        }
+
         applyThemeAndLayout()
         renderSuggestionBar()
         return rootContainer
+    }
+
+    private fun computeBottomSpacerHeightPx(systemBottomInsetPx: Int): Int {
+        val d = resources.displayMetrics.density
+        val extraComfortPx = (14 * d).toInt()
+        return if (systemBottomInsetPx > 0) {
+            systemBottomInsetPx + extraComfortPx
+        } else {
+            // Keep a comfortable lift even when the OS places the IME window above the gesture bar.
+            (18 * d).toInt()
+        }
+    }
+
+    private fun updateBottomSpacerHeight() {
+        if (!::bottomGestureSpacer.isInitialized) return
+        val desired = computeBottomSpacerHeightPx(lastBottomInsetPx)
+        val lp = bottomGestureSpacer.layoutParams
+        if (lp.height != desired) {
+            lp.height = desired
+            bottomGestureSpacer.layoutParams = lp
+        }
+    }
+
+    private fun openAnjiSettings() {
+        val intent = Intent(this, SettingsActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(intent)
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
@@ -244,9 +314,12 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
     private fun applyThemeAndLayout() {
         if (!::keyboardView.isInitialized) return
-        val palette = resolvePalette()
+        val isNight = isNightModeActive()
+        val palette = resolvePalette(isNight)
+        val d = resources.displayMetrics.density
         keyboardView.palette = palette
         keyboardView.shiftState = shiftState
+        keyboardView.spaceLanguageLabel = activePack.displayName
         keyboardView.showKeyPopup = settings.keyPopupEnabled
         keyboardView.setRows(
             when (activeLayer) {
@@ -258,11 +331,27 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         rootContainer.setBackgroundColor(palette.background)
         suggestionStrip.setBackgroundColor(palette.background)
         presetMenuContainer.setBackgroundColor(palette.keyAction)
+        if (::bottomGestureSpacer.isInitialized) {
+            bottomGestureSpacer.setBackgroundColor(palette.background)
+            updateBottomSpacerHeight()
+        }
+        if (::settingsShortcutButton.isInitialized) {
+            settingsShortcutButton.setTextColor(palette.keyText)
+            settingsShortcutButton.background = GradientDrawable().apply {
+                setColor(palette.keyAction)
+                cornerRadius = 8f * d
+            }
+        }
+        window?.window?.let { win ->
+            @Suppress("DEPRECATION")
+            win.navigationBarColor = palette.background
+            WindowCompat.getInsetsController(win, win.decorView).isAppearanceLightNavigationBars = !isNight
+        }
         updatePluginButtonVisual(palette)
     }
 
-    private fun resolvePalette(): KeyboardPalette {
-        val isNight = when (settings.themeMode) {
+    private fun isNightModeActive(): Boolean {
+        return when (settings.themeMode) {
             AppThemeMode.LIGHT -> false
             AppThemeMode.DARK -> true
             AppThemeMode.SYSTEM -> {
@@ -270,7 +359,10 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                 mask == Configuration.UI_MODE_NIGHT_YES
             }
         }
-        return if (isNight) KeyboardPalette.DARK else KeyboardPalette.LIGHT
+    }
+
+    private fun resolvePalette(isNight: Boolean = isNightModeActive()): KeyboardPalette {
+        return KeyboardPalette.resolve(this, isDark = isNight, dynamicColor = settings.dynamicColorEnabled)
     }
 
     private fun updatePluginButtonVisual(palette: KeyboardPalette) {
@@ -278,10 +370,10 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         pluginButton.visibility = if (visible) View.VISIBLE else View.GONE
         pluginButton.text = if (isPluginBusy) "…" else deepSeekPlugin.shortBadge
         pluginButton.isEnabled = !isPluginBusy
-        pluginButton.setTextColor(Color.WHITE)
+        pluginButton.setTextColor(if (isPluginBusy) palette.keyText else palette.keyAccentContent)
         val bg = GradientDrawable().apply {
             setColor(if (isPluginBusy) palette.keyPressed else palette.keyAccent)
-            cornerRadius = 10f * resources.displayMetrics.density
+            cornerRadius = 8f * resources.displayMetrics.density
         }
         pluginButton.background = bg
     }
@@ -715,34 +807,59 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             )
         }
 
-        // 3. Three suggestion slots with primary candidate in the center
+        // 3. Three suggestion slots with primary candidate in the center and subtle vertical dividers
         val ordered = orderPrimaryCenter(activeSuggestions)
-        ordered.forEachIndexed { idx, cand ->
-            val isPrimary = ordered.size == 1 || (ordered.size >= 2 && idx == 1) || (ordered.size == 2 && idx == 0)
-            val tv = TextView(this).apply {
-                text = cand.word
-                gravity = Gravity.CENTER
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isPrimary) 15.5f else 14f)
-                typeface = if (isPrimary) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-                setTextColor(if (isPrimary && pendingAutocorrectWord != null) palette.keyAccent else palette.keyText)
-                setPadding((8 * d).toInt(), (4 * d).toInt(), (8 * d).toInt(), (4 * d).toInt())
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
-                setOnClickListener { applySuggestionTap(cand.word) }
-                setOnLongClickListener {
-                    personalDictionary.removeOrBlock(cand.word, activePack.code, suppressSystemSuggestion = true)
-                    persistLearningStateAsync()
-                    Toast.makeText(
-                        this@AnjiInputMethodService,
-                        getString(R.string.ime_word_removed, cand.word),
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                    refreshSuggestionsAsync()
-                    true
+        if (ordered.isEmpty() && undoPlugin == null && saveWord == null) {
+            // Keep two subtle structural dividers matching the idle suggestion bar look
+            for (slot in 0 until 3) {
+                suggestionSlotsContainer.addView(
+                    View(this).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+                    }
+                )
+                if (slot < 2) {
+                    suggestionSlotsContainer.addView(makeSuggestionDivider(palette.divider))
                 }
             }
-            suggestionSlotsContainer.addView(tv)
+        } else {
+            ordered.forEachIndexed { idx, cand ->
+                val isPrimary = ordered.size == 1 || (ordered.size >= 2 && idx == 1) || (ordered.size == 2 && idx == 0)
+                val tv = TextView(this).apply {
+                    text = cand.word
+                    gravity = Gravity.CENTER
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isPrimary) 15.5f else 14f)
+                    typeface = if (isPrimary) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                    setTextColor(if (isPrimary && pendingAutocorrectWord != null) palette.keyAccent else palette.keyText)
+                    setPadding((8 * d).toInt(), (4 * d).toInt(), (8 * d).toInt(), (4 * d).toInt())
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+                    setOnClickListener { applySuggestionTap(cand.word) }
+                    setOnLongClickListener {
+                        personalDictionary.removeOrBlock(cand.word, activePack.code, suppressSystemSuggestion = true)
+                        persistLearningStateAsync()
+                        Toast.makeText(
+                            this@AnjiInputMethodService,
+                            getString(R.string.ime_word_removed, cand.word),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        refreshSuggestionsAsync()
+                        true
+                    }
+                }
+                suggestionSlotsContainer.addView(tv)
+                if (idx < ordered.lastIndex) {
+                    suggestionSlotsContainer.addView(makeSuggestionDivider(palette.divider))
+                }
+            }
+        }
+    }
+
+    private fun makeSuggestionDivider(color: Int): View {
+        val d = resources.displayMetrics.density
+        return View(this).apply {
+            setBackgroundColor(color)
+            layoutParams = LinearLayout.LayoutParams((1 * d).toInt().coerceAtLeast(1), (18 * d).toInt())
         }
     }
 

@@ -129,8 +129,11 @@ object LayoutBuilder {
         val result = ArrayList<KeyBounds>(40)
 
         rows.forEachIndexed { rowIdx, row ->
-            val totalWeight = row.sumOf { it.weight.toDouble() }.toFloat().coerceAtLeast(1f)
-            var cursorX = horizontalPadding
+            // Center 9-key QWERTY middle row with 0.5-key side indents so every letter keeps identical width.
+            val isCenteredNineLetterRow = row.size == 9 && row.all { it.action == KeyAction.CHARACTER }
+            val sideInsetRatio = if (isCenteredNineLetterRow) 0.5f else 0f
+            val totalWeight = row.sumOf { it.weight.toDouble() }.toFloat().coerceAtLeast(1f) + sideInsetRatio * 2f
+            var cursorX = horizontalPadding + usableWidth * (sideInsetRatio / totalWeight)
             val top = verticalPadding + rowIdx * rowHeight
             val bottom = top + rowHeight
             for (spec in row) {
@@ -157,12 +160,12 @@ object LayoutBuilder {
             KeySpec("⌫", action = KeyAction.BACKSPACE, weight = 1.45f),
         ),
         listOf(
-            KeySpec("АБВ", action = KeyAction.LETTERS, weight = 1.4f),
-            KeySpec(",", weight = 1.0f),
-            KeySpec(langLabel, action = KeyAction.LANGUAGE_SWITCH, weight = 1.1f),
-            KeySpec(" ", action = KeyAction.SPACE, weight = 3.6f),
-            KeySpec(".", weight = 1.0f, longPressChars = listOf("...", "!", "?")),
-            KeySpec("↵", action = KeyAction.ENTER, weight = 1.6f),
+            KeySpec("АБВ", action = KeyAction.LETTERS, weight = 1.45f),
+            KeySpec(",", weight = 0.95f),
+            KeySpec(langLabel, action = KeyAction.LANGUAGE_SWITCH, weight = 0.95f),
+            KeySpec(" ", action = KeyAction.SPACE, weight = 4.25f),
+            KeySpec(".", weight = 0.95f, longPressChars = listOf("...", "!", "?")),
+            KeySpec("↵", action = KeyAction.ENTER, weight = 1.45f),
         ),
     )
 
@@ -176,12 +179,12 @@ object LayoutBuilder {
             KeySpec("⌫", action = KeyAction.BACKSPACE, weight = 1.45f),
         ),
         listOf(
-            KeySpec("АБВ", action = KeyAction.LETTERS, weight = 1.4f),
-            KeySpec("<", weight = 1.0f),
-            KeySpec(langLabel, action = KeyAction.LANGUAGE_SWITCH, weight = 1.1f),
-            KeySpec(" ", action = KeyAction.SPACE, weight = 3.6f),
-            KeySpec(">", weight = 1.0f),
-            KeySpec("↵", action = KeyAction.ENTER, weight = 1.6f),
+            KeySpec("АБВ", action = KeyAction.LETTERS, weight = 1.45f),
+            KeySpec("<", weight = 0.95f),
+            KeySpec(langLabel, action = KeyAction.LANGUAGE_SWITCH, weight = 0.95f),
+            KeySpec(" ", action = KeyAction.SPACE, weight = 4.25f),
+            KeySpec(">", weight = 0.95f),
+            KeySpec("↵", action = KeyAction.ENTER, weight = 1.45f),
         ),
     )
 }
@@ -232,12 +235,12 @@ object RussianLanguagePack : LanguagePack {
             KeySpec("⌫", action = KeyAction.BACKSPACE, weight = 1.45f),
         ),
         listOf(
-            KeySpec("?123", action = KeyAction.SYMBOLS, weight = 1.4f),
+            KeySpec("?123", action = KeyAction.SYMBOLS, weight = 1.45f),
             KeySpec(",", weight = 0.95f, longPressChars = listOf(";", ":", "—")),
-            KeySpec("EN", action = KeyAction.LANGUAGE_SWITCH, weight = 1.05f),
-            KeySpec(" ", action = KeyAction.SPACE, weight = 4.1f),
+            KeySpec("EN", action = KeyAction.LANGUAGE_SWITCH, weight = 0.95f),
+            KeySpec(" ", action = KeyAction.SPACE, weight = 4.25f),
             KeySpec(".", weight = 0.95f, longPressChars = listOf("?", "!", "…", "-")),
-            KeySpec("↵", action = KeyAction.ENTER, weight = 1.55f),
+            KeySpec("↵", action = KeyAction.ENTER, weight = 1.45f),
         ),
     )
 
@@ -269,7 +272,7 @@ object EnglishLanguagePack : LanguagePack {
             KeySpec("p", longPressChars = listOf("0")),
         ),
         listOf(
-            KeySpec("a", weight = 1.15f, longPressChars = listOf("á", "ä", "@")),
+            KeySpec("a", longPressChars = listOf("á", "ä", "@")),
             KeySpec("s", longPressChars = listOf("ß", "$")),
             KeySpec("d"),
             KeySpec("f"),
@@ -277,7 +280,7 @@ object EnglishLanguagePack : LanguagePack {
             KeySpec("h"),
             KeySpec("j"),
             KeySpec("k"),
-            KeySpec("l", weight = 1.15f),
+            KeySpec("l"),
         ),
         listOf(
             KeySpec("⇧", action = KeyAction.SHIFT, weight = 1.5f),
@@ -291,12 +294,12 @@ object EnglishLanguagePack : LanguagePack {
             KeySpec("⌫", action = KeyAction.BACKSPACE, weight = 1.5f),
         ),
         listOf(
-            KeySpec("?123", action = KeyAction.SYMBOLS, weight = 1.4f),
+            KeySpec("?123", action = KeyAction.SYMBOLS, weight = 1.45f),
             KeySpec(",", weight = 0.95f, longPressChars = listOf(";", ":", "'")),
-            KeySpec("RU", action = KeyAction.LANGUAGE_SWITCH, weight = 1.05f),
-            KeySpec(" ", action = KeyAction.SPACE, weight = 4.1f),
+            KeySpec("RU", action = KeyAction.LANGUAGE_SWITCH, weight = 0.95f),
+            KeySpec(" ", action = KeyAction.SPACE, weight = 4.25f),
             KeySpec(".", weight = 0.95f, longPressChars = listOf("?", "!", "…", "-")),
-            KeySpec("↵", action = KeyAction.ENTER, weight = 1.55f),
+            KeySpec("↵", action = KeyAction.ENTER, weight = 1.45f),
         ),
     )
 

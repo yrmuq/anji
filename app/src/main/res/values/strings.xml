@@ -5,8 +5,11 @@
     <string name="subtype_en">English (Anji)</string>
 
     <string name="section_setup">Keyboard Setup</string>
-    <string name="btn_enable_ime">Enable Anji</string>
-    <string name="btn_choose_ime">Switch Keyboard</string>
+    <string name="status_ime_not_enabled">Step 1: Enable Anji in Android keyboard settings</string>
+    <string name="status_ime_enabled_not_selected">Step 2: Anji is enabled — select it as your active keyboard</string>
+    <string name="status_ime_active">Anji is enabled and active</string>
+    <string name="btn_enable_ime">Open Keyboard Activation Settings</string>
+    <string name="btn_choose_ime">Select Anji as Active Keyboard</string>
     <string name="hint_test_input">Test typing, swipe-delete, and DeepSeek here…</string>
 
     <string name="section_typing">Typing &amp; Autocorrection</string>
@@ -67,6 +70,7 @@
     <string name="hint_preset_prompt">Prompt sent with your text…</string>
 
     <string name="section_appearance">Appearance &amp; Language</string>
+    <string name="label_material_you">Material You (wallpaper colors)</string>
     <string name="label_theme">Theme</string>
     <string name="theme_system">System</string>
     <string name="theme_light">Light</string>
