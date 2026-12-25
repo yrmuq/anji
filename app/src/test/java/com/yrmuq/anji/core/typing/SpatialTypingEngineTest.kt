@@ -440,10 +440,15 @@ class SpatialTypingEngineTest {
             ).autocorrectWord
         }
 
-        // Omissions even with natural human thumb jitter
+        // Omissions even with natural human thumb jitter & trailing soft-sign completions without rare-word hijacking
         assertEquals("Привет", decodeRu("Привт", dxJitter = 0.22f))
         assertEquals("привет", decodeRu("првет"))
         assertEquals("постоянно", decodeRu("постояно", dxJitter = 0.20f))
+        assertEquals("Теперь", decodeRu("Тепео"))
+        assertEquals("Теперь", decodeRu("Тепеп"))
+        assertEquals("теперь", decodeRu("тепер"))
+        assertEquals("очень", decodeRu("очен"))
+        assertEquals("делать", decodeRu("делат"))
 
         // Hyphenated words & neighbor miss + missing hyphen ("Чттто" -> "Что-то")
         assertEquals("что-то", decodeRu("чтото"))

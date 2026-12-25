@@ -476,12 +476,18 @@ class SpatialBeamDecoder {
         fun recordCandidate(word: String, freq: Int, cost: Double, completionPenalty: Double = 0.0) {
             if (freq <= 0 || word.isEmpty() || word.any { it.isWhitespace() }) return
             if (word.length !in minAllowedLen..maxAllowedLen) return
-            // Moderate frequency weight so physical key-neighbor similarity always outranks raw popularity.
+            // Moderate frequency weight with strong rare-word suppression so archaic entries (freq < 50)
+            // never steal typos from everyday words, while preserving physical neighbor priority.
             val freqScore = ln(freq.toDouble() + 1.0) * 0.62
+            val rareWordPenalty = when {
+                freq >= 50 -> 0.0
+                freq >= 30 -> (50 - freq) * 0.095
+                else -> 1.90 + (30 - freq) * 0.10
+            }
             val ctx = bigramBoosts[word.lowercase()] ?: 0.0
             val effectiveWordLen = word.count { it != '-' && it != '\'' }
             val lengthDiffPenalty = abs(effectiveWordLen - totalTaps) * 0.45
-            val totalScore = freqScore + ctx - cost - completionPenalty - lengthDiffPenalty
+            val totalScore = freqScore + ctx - cost - completionPenalty - lengthDiffPenalty - rareWordPenalty
             val key = word.lowercase()
             val prev = finished[key]
             if (prev == null || totalScore > prev) {
@@ -681,13 +687,13 @@ class SpatialBeamDecoder {
                                         terminalFreq = node.frequency,
                                     )
                                 )
-                            } else if (extraChars in 1..MAX_LENGTH_DELTA && node.frequency > 0 && newCost < 4.2) {
+                            } else if (extraChars in 1..MAX_LENGTH_DELTA && node.frequency > 0 && newCost < 4.5) {
                                 // Strict +2 prefix completion on compressed leaf
                                 recordCandidate(
                                     word = newWord,
                                     freq = node.frequency,
                                     cost = newCost,
-                                    completionPenalty = 1.4 + extraChars * 0.65,
+                                    completionPenalty = completionPenalty(edge.substring(k)),
                                 )
                             }
                         }
@@ -714,6 +720,15 @@ class SpatialBeamDecoder {
             .map { it.key to it.value }
     }
 
+    private fun completionPenalty(extraText: String): Double {
+        val base = 0.85 + extraText.length * 0.55
+        return if (extraText.length == 1 && extraText[0].lowercaseChar() == 'ь') {
+            base - 0.35
+        } else {
+            base
+        }
+    }
+
     private fun collectBestCompletions(
         dictionary: TrieDictionary,
         groupRef: Int,
@@ -724,23 +739,21 @@ class SpatialBeamDecoder {
     ) {
         if (groupRef < 0 || maxExtraChars <= 0) return
         val children = dictionary.readChildren(groupRef)
-        var emitted = 0
+        var grandBranches = 0
         for (node in children) {
             if (node.text.any { it.isWhitespace() }) continue
             val w = prefix + node.text
             val extra = node.text.length
             if (extra > maxExtraChars) continue
             if (node.frequency > 0) {
-                out(w, node.frequency, baseCost, 1.4 + extra * 0.65)
-                emitted++
-                if (emitted >= 8) break
-            } else if (node.childRef >= 0 && extra < maxExtraChars && emitted < 4) {
+                out(w, node.frequency, baseCost, completionPenalty(node.text))
+            }
+            if (node.childRef >= 0 && extra < maxExtraChars && grandBranches < 12) {
+                grandBranches++
                 for (grand in dictionary.readChildren(node.childRef)) {
                     if (grand.text.any { it.isWhitespace() }) continue
                     if (grand.frequency > 0 && extra + grand.text.length <= maxExtraChars) {
-                        out(w + grand.text, grand.frequency, baseCost, 1.4 + (extra + grand.text.length) * 0.65)
-                        emitted++
-                        if (emitted >= 8) break
+                        out(w + grand.text, grand.frequency, baseCost, completionPenalty(node.text + grand.text))
                     }
                 }
             }
