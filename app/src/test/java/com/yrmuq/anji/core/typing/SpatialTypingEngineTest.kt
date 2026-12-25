@@ -413,4 +413,69 @@ class SpatialTypingEngineTest {
         assertTrue(!AutoCapsResolver.shouldCapitalize("Прив"))
         assertTrue(!AutoCapsResolver.shouldCapitalize("Привет, "))
     }
+
+    @Test
+    fun recoversOmissionsHyphensDoubleNeighborMissesAndAcronymCollisions() {
+        val ruDict = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
+        val enDict = AospBinaryDict.fromFile(assetFile("main_en.dict"), fallbackLocale = "en")
+        val ruGeom = ruGeometry()
+        val enGeom = enGeometry()
+        val profile = AdaptiveTouchProfile()
+        val personal = PersonalDictionary()
+
+        fun decodeRu(word: String, dxJitter: Float = 0f): String? {
+            val touches = word.mapIndexed { idx, ch ->
+                tapFor(ruGeom, ch, dxRatio = if (idx % 2 == 0) dxJitter else -dxJitter)
+            }
+            return decoder.decode(
+                touches = touches,
+                literalWord = word,
+                locale = "ru",
+                geometry = ruGeom,
+                adaptiveProfile = profile,
+                dictionary = ruDict,
+                personalDictionary = personal,
+                previousWord = null,
+                aggressiveness = AutocorrectAggressiveness.MEDIUM,
+            ).autocorrectWord
+        }
+
+        // Omissions even with natural human thumb jitter
+        assertEquals("Привет", decodeRu("Привт", dxJitter = 0.22f))
+        assertEquals("привет", decodeRu("првет"))
+        assertEquals("постоянно", decodeRu("постояно", dxJitter = 0.20f))
+
+        // Hyphenated words & neighbor miss + missing hyphen ("Чттто" -> "Что-то")
+        assertEquals("что-то", decodeRu("чтото"))
+        assertEquals("Что-то", decodeRu("Чттто"))
+        assertEquals("кто-то", decodeRu("ктото"))
+        assertEquals("из-за", decodeRu("изза"))
+
+        // Longer Russian words with two adjacent-key misses
+        assertEquals("исправляет", decodeRu("испрачлчет"))
+        assertEquals("исправления", decodeRu("испраяленич"))
+
+        // Rare ALL-CAPS acronym ("КПК") must not block lowercase typo ("кпк" -> "как"), while explicit "КПК" stays intact
+        assertEquals("как", decodeRu("кпк"))
+        assertEquals("Как", decodeRu("Кпк"))
+        assertNull(decodeRu("КПК"))
+
+        // Genuine non-dictionary words must stay untouched
+        assertNull(decodeRu("фывапрол"))
+        assertNull(decodeRu("анжиклава"))
+
+        // English contraction apostrophe recovery ("dont" -> "don't")
+        val enRes = decoder.decode(
+            touches = "dont".map { tapFor(enGeom, it) },
+            literalWord = "dont",
+            locale = "en",
+            geometry = enGeom,
+            adaptiveProfile = profile,
+            dictionary = enDict,
+            personalDictionary = personal,
+            previousWord = null,
+            aggressiveness = AutocorrectAggressiveness.MEDIUM,
+        )
+        assertEquals("don't", enRes.autocorrectWord)
+    }
 }
