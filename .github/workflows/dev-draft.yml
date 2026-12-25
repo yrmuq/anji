@@ -240,12 +240,16 @@ jobs:
                   "draft": True,
                   "prerelease": False,
               })
-              subprocess.check_call(
+              subprocess.run(
                   ["gh", "api", "-X", "PATCH", f"repos/{repo}/releases/{rel_id}", "--input", "-"],
                   input=payload.encode(),
+                  check=True,
               )
               for a in drafts[0].get("assets", []):
-                  subprocess.check_call(["gh", "api", "-X", "DELETE", f"repos/{repo}/releases/assets/{a['id']}"])
+                  subprocess.run(
+                      ["gh", "api", "-X", "DELETE", f"repos/{repo}/releases/assets/{a['id']}"],
+                      check=True,
+                  )
           else:
               payload = json.dumps({
                   "tag_name": "dev",
@@ -255,10 +259,12 @@ jobs:
                   "draft": True,
                   "prerelease": False,
               })
-              created = json.loads(subprocess.check_output(
+              created = json.loads(subprocess.run(
                   ["gh", "api", "-X", "POST", f"repos/{repo}/releases", "--input", "-"],
                   input=payload.encode(),
-              ))
+                  capture_output=True,
+                  check=True,
+              ).stdout)
               rel_id = created["id"]
 
           upload_url = f"https://uploads.github.com/repos/{repo}/releases/{rel_id}/assets?name={asset_name}"

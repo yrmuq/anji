@@ -169,5 +169,7 @@ class SpatialTypingEngineTest {
             assertEquals("Bottom key $i left mismatch", ru[i].left, en[i].left, 0.5f)
             assertEquals("Bottom key $i right mismatch", ru[i].right, en[i].right, 0.5f)
         }
+        assertEquals("Русский", RussianLanguagePack.displayName)
+        assertEquals("English", EnglishLanguagePack.displayName)
     }
 }
