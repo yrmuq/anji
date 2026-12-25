@@ -163,10 +163,8 @@ jobs:
           test -n "$KEYSTORE_B64"
           test -n "$KEYSTORE_PW"
           KS_FILE=$(mktemp)
-          PW_FILE=$(mktemp)
-          trap 'rm -f "$KS_FILE" "$PW_FILE"' EXIT
+          trap 'rm -f "$KS_FILE"' EXIT
           printf '%s' "$KEYSTORE_B64" | base64 -d > "$KS_FILE"
-          printf '%s' "$KEYSTORE_PW" > "$PW_FILE"
 
           APKSIGNER=""
           if [ -d "${ANDROID_HOME}/build-tools" ]; then
@@ -185,8 +183,8 @@ jobs:
           "$APKSIGNER" sign \
             --ks "$KS_FILE" \
             --ks-key-alias anji-dev \
-            --ks-pass "file:$PW_FILE" \
-            --key-pass "file:$PW_FILE" \
+            --ks-pass env:KEYSTORE_PW \
+            --key-pass env:KEYSTORE_PW \
             --out "dist-signed/${OUT_NAME}" \
             dist-signed/aligned.apk
           rm -f dist-signed/aligned.apk

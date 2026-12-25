@@ -160,4 +160,14 @@ class SpatialTypingEngineTest {
         assertEquals(q.width * 0.5f, a.left, 1.0f)
         assertEquals(1080f - q.width * 0.5f, l.right, 1.0f)
     }
+
+    @Test
+    fun russianAndEnglishBottomRowsShareIdenticalGeometry() {
+        val ru = ruGeometry().keys.takeLast(6)
+        val en = enGeometry().keys.takeLast(6)
+        for (i in ru.indices) {
+            assertEquals("Bottom key $i left mismatch", ru[i].left, en[i].left, 0.5f)
+            assertEquals("Bottom key $i right mismatch", ru[i].right, en[i].right, 0.5f)
+        }
+    }
 }
