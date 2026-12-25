@@ -22,33 +22,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  plan:
     if: github.ref == 'refs/heads/dev'
     runs-on: ubuntu-26.04
-    timeout-minutes: 45
+    timeout-minutes: 5
+    permissions:
+      contents: write
     outputs:
       dev_version: ${{ steps.version.outputs.dev_version }}
-      apk_sha256: ${{ steps.apk.outputs.sha256 }}
       source_sha: ${{ github.sha }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-
       - id: version
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import json, os, pathlib, re, subprocess
+          import base64, json, os, re, subprocess
 
-          base = pathlib.Path("VERSION").read_text().strip() or "0.0.0"
+          repo = os.environ["GITHUB_REPOSITORY"]
           src = os.environ["SOURCE_SHA"]
+
+          ver_resp = json.loads(subprocess.check_output(
+              ["gh", "api", f"repos/{repo}/contents/VERSION?ref={src}"]
+          ))
+          base = base64.b64decode(ver_resp["content"]).decode().strip() or "0.0.0"
+
           releases = json.loads(subprocess.check_output(
-              ["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/releases"]
+              ["gh", "api", f"repos/{repo}/releases"]
           ))
           drafts = [r for r in releases if r.get("draft") and r.get("tag_name") == "dev"]
           n = 1
@@ -64,11 +65,28 @@ jobs:
               if m and m.group(1) == base:
                   prev_n = int(m.group(2))
                   n = prev_n if prev_sha == src else prev_n + 1
+
           dev_ver = f"{base}-dev.{n}"
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               out.write(f"dev_version={dev_ver}\n")
           print(f"Resolved dev version: {dev_ver}")
           PY
+
+  build:
+    needs: plan
+    if: github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      apk_sha256: ${{ steps.apk.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.source_sha }}
+          fetch-depth: 0
+          persist-credentials: false
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -84,7 +102,7 @@ jobs:
       - name: Run tests and build unsigned dev APK
         run: |
           ./gradlew testDebugUnitTest assembleDev \
-            -PanjiVersionName="${{ steps.version.outputs.dev_version }}" \
+            -PanjiVersionName="${{ needs.plan.outputs.dev_version }}" \
             --no-daemon
 
       - id: apk
@@ -104,7 +122,7 @@ jobs:
           overwrite: true
 
   sign-and-publish:
-    needs: build
+    needs: [plan, build]
     if: github.ref == 'refs/heads/dev'
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -136,12 +154,12 @@ jobs:
       - name: Sign APK and verify permanent dev certificate
         id: sign
         env:
-          DEV_VERSION: ${{ needs.build.outputs.dev_version }}
+          DEV_VERSION: ${{ needs.plan.outputs.dev_version }}
           KEYSTORE_B64: ${{ secrets.ANJI_ANDROID_DEV_KEYSTORE }}
           KEYSTORE_PW: ${{ secrets.ANJI_ANDROID_DEV_PASSWORD }}
           EXPECTED_CERT: d042c18c811b9da2bec2858382d51202e1274f2b43f3ec2a92315d17f292d222
         run: |
-          set -euo pipefail
+          set -eu
           test -n "$KEYSTORE_B64"
           test -n "$KEYSTORE_PW"
           KS_FILE=$(mktemp)
@@ -150,10 +168,14 @@ jobs:
           printf '%s' "$KEYSTORE_B64" | base64 -d > "$KS_FILE"
           printf '%s' "$KEYSTORE_PW" > "$PW_FILE"
 
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          APKSIGNER=""
+          if [ -d "${ANDROID_HOME}/build-tools" ]; then
+            APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1 || true)
+          fi
           if [ -z "$APKSIGNER" ]; then
-            yes | sdkmanager "build-tools;36.1.0" >/dev/null
-            APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+            (yes || true) | sdkmanager --licenses >/dev/null 2>&1 || true
+            sdkmanager "build-tools;36.1.0" >/dev/null
+            APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)
           fi
           ZIPALIGN=$(dirname "$APKSIGNER")/zipalign
 
@@ -178,8 +200,8 @@ jobs:
       - name: Update single GitHub dev draft release
         env:
           GH_TOKEN: ${{ github.token }}
-          SOURCE_SHA: ${{ needs.build.outputs.source_sha }}
-          DEV_VERSION: ${{ needs.build.outputs.dev_version }}
+          SOURCE_SHA: ${{ needs.plan.outputs.source_sha }}
+          DEV_VERSION: ${{ needs.plan.outputs.dev_version }}
           ASSET_NAME: ${{ steps.sign.outputs.asset_name }}
           ASSET_SHA256: ${{ steps.sign.outputs.asset_sha256 }}
         run: |
