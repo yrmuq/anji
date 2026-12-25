@@ -7,8 +7,8 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.inputmethodservice.InputMethodService
-import android.media.AudioManager
 import android.os.Build
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -99,6 +99,9 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     private var offerSaveWord: String? = null
     private var swipeBaseCursor: Int = -1
     private var isPluginBusy = false
+    private var ignoreSelectionResetUntilMs = 0L
+    private var activeEnterIcon = EnterKeyIcon.NEWLINE
+    private var activeEnterActionId = EditorInfo.IME_ACTION_NONE
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var decodeJob: Job? = null
@@ -321,6 +324,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
         activeLayer = if (isNumericEditor(info)) KeyboardLayer.SYMBOLS else KeyboardLayer.LETTERS
         shiftState = computeAutoShift(info)
+        updateEnterKeyAction(info)
         if (settings.soundEnabled) soundEngine.warmUp()
         applyThemeAndLayout()
         renderSuggestionBar()
@@ -341,9 +345,50 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         candidatesEnd: Int,
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
-        if (composingText.isNotEmpty() && candidatesStart == -1 && candidatesEnd == -1) {
+        if (composingText.isEmpty()) return
+        // Ignore stale asynchronous selection callbacks triggered by our own batched composing edits.
+        if (SystemClock.uptimeMillis() < ignoreSelectionResetUntilMs && newSelStart == newSelEnd) {
+            return
+        }
+        val selectionCreated = newSelStart != newSelEnd
+        val composingClearedExternally = candidatesStart == -1 && candidatesEnd == -1
+        val cursorLeftComposing = candidatesStart >= 0 && (newSelStart < candidatesStart || newSelStart > candidatesEnd)
+        if (selectionCreated || composingClearedExternally || cursorLeftComposing) {
             resetComposingState(clearPreviousWord = false)
             refreshSuggestionsAsync()
+        }
+    }
+
+    private fun updateEnterKeyAction(info: EditorInfo?) {
+        val imeOptions = info?.imeOptions ?: 0
+        val noEnterAction = (imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
+        val actionId = imeOptions and EditorInfo.IME_MASK_ACTION
+        val isMultiLine = ((info?.inputType ?: 0) and InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
+
+        if (noEnterAction) {
+            activeEnterActionId = EditorInfo.IME_ACTION_NONE
+            activeEnterIcon = EnterKeyIcon.NEWLINE
+            return
+        }
+
+        val resolved = when (actionId) {
+            EditorInfo.IME_ACTION_SEARCH -> EnterKeyIcon.SEARCH
+            EditorInfo.IME_ACTION_DONE -> EnterKeyIcon.DONE
+            EditorInfo.IME_ACTION_SEND -> EnterKeyIcon.SEND
+            EditorInfo.IME_ACTION_GO -> EnterKeyIcon.GO
+            EditorInfo.IME_ACTION_NEXT -> EnterKeyIcon.NEXT
+            else -> EnterKeyIcon.NEWLINE
+        }
+
+        if (isMultiLine && resolved == EnterKeyIcon.NEWLINE) {
+            activeEnterActionId = EditorInfo.IME_ACTION_NONE
+            activeEnterIcon = EnterKeyIcon.NEWLINE
+        } else if (resolved != EnterKeyIcon.NEWLINE) {
+            activeEnterActionId = actionId
+            activeEnterIcon = resolved
+        } else {
+            activeEnterActionId = EditorInfo.IME_ACTION_NONE
+            activeEnterIcon = EnterKeyIcon.NEWLINE
         }
     }
 
@@ -376,6 +421,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         val cornerRadiusPx = screenW * LayoutBuilder.KEY_CORNER_RADIUS_RATIO
         keyboardView.palette = palette
         keyboardView.shiftState = shiftState
+        keyboardView.enterKeyIcon = activeEnterIcon
         keyboardView.spaceLanguageLabel = activePack.displayName
         keyboardView.heightScale = settings.heightMode.heightScale
         keyboardView.setRows(
@@ -607,13 +653,19 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
         val isWordCharacter = text.length == 1 && activeLayer == KeyboardLayer.LETTERS && activePack.isWordChar(text[0])
         if (isWordCharacter && !isSensitiveField) {
-            // If continuing an existing word (e.g. after partial deletion), absorb all contiguous letters before cursor up to first space.
-            if (composingText.isEmpty()) {
-                absorbAdjacentPrefixIntoComposing(ic)
+            markInternalEditWindow()
+            ic.beginBatchEdit()
+            try {
+                // If continuing an existing word (e.g. after partial deletion), absorb all contiguous letters before cursor up to first space.
+                if (composingText.isEmpty()) {
+                    absorbAdjacentPrefixIntoComposing(ic)
+                }
+                composingText.append(text)
+                currentTouches.add(TouchSample(touchX, touchY, text[0]))
+                ic.setComposingText(composingText.toString(), 1)
+            } finally {
+                ic.endBatchEdit()
             }
-            composingText.append(text)
-            currentTouches.add(TouchSample(touchX, touchY, text[0]))
-            ic.setComposingText(composingText.toString(), 1)
             if (shiftState == ShiftState.ONCE) {
                 shiftState = ShiftState.OFF
                 keyboardView.shiftState = shiftState
@@ -623,6 +675,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             if (composingText.isNotEmpty()) {
                 commitWithAutocorrectIfNeeded(ic, trailingSeparator = text)
             } else {
+                ic.finishComposingText()
                 ic.commitText(text, 1)
             }
             if (shiftState == ShiftState.ONCE) {
@@ -643,6 +696,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         if (composingText.isEmpty() && settings.doubleSpacePeriod && (now - lastSpaceTapMs) < 380L) {
             val before = ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
             if (before.length == 2 && before[1] == ' ' && before[0].isLetterOrDigit()) {
+                ic.finishComposingText()
                 ic.deleteSurroundingText(1, 0)
                 ic.commitText(". ", 1)
                 lastSpaceTapMs = 0L
@@ -658,6 +712,8 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         if (composingText.isNotEmpty()) {
             commitWithAutocorrectIfNeeded(ic, trailingSeparator = " ")
         } else {
+            // Safeguard: finish any stray composing region so Space never replaces an existing word.
+            ic.finishComposingText()
             ic.commitText(" ", 1)
         }
         refreshSuggestionsAsync()
@@ -666,13 +722,17 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     private fun handleEnterTap(ic: android.view.inputmethod.InputConnection) {
         if (composingText.isNotEmpty()) {
             commitWithAutocorrectIfNeeded(ic, trailingSeparator = "")
-        }
-        val info = currentInputEditorInfo
-        val actionId = info?.imeOptions?.and(EditorInfo.IME_MASK_ACTION) ?: EditorInfo.IME_ACTION_NONE
-        val isMultiLine = (info?.inputType?.and(InputType.TYPE_TEXT_FLAG_MULTI_LINE) ?: 0) != 0
-        if (!isMultiLine && actionId != EditorInfo.IME_ACTION_NONE && actionId != EditorInfo.IME_ACTION_UNSPECIFIED) {
-            ic.performEditorAction(actionId)
         } else {
+            ic.finishComposingText()
+        }
+        val handled = if (activeEnterActionId != EditorInfo.IME_ACTION_NONE &&
+            activeEnterActionId != EditorInfo.IME_ACTION_UNSPECIFIED
+        ) {
+            ic.performEditorAction(activeEnterActionId)
+        } else {
+            false
+        }
+        if (!handled) {
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
         }
@@ -690,14 +750,23 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             val before = ic.getTextBeforeCursor(lookback, 0)?.toString().orEmpty()
             when (val action = AutocorrectUndoTracker.resolveBackspace(undo, before)) {
                 is BackspaceUndoAction.DeleteSeparatorOnly -> {
+                    markInternalEditWindow()
+                    ic.finishComposingText()
                     ic.deleteSurroundingText(action.separatorLength, 0)
                     lastAutoCorrection = action.updatedState
                     refreshSuggestionsAsync()
                     return
                 }
                 is BackspaceUndoAction.RevertWord -> {
-                    ic.deleteSurroundingText(action.committedLength, 0)
-                    ic.commitText(action.originalTyped, 1)
+                    markInternalEditWindow()
+                    ic.beginBatchEdit()
+                    try {
+                        ic.finishComposingText()
+                        ic.deleteSurroundingText(action.committedLength, 0)
+                        ic.commitText(action.originalTyped, 1)
+                    } finally {
+                        ic.endBatchEdit()
+                    }
                     lastAutoCorrection = null
                     if (!isSensitiveField) {
                         personalDictionary.observeUnknownWord(
@@ -718,28 +787,42 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         }
 
         if (composingText.isNotEmpty()) {
-            composingText.deleteCharAt(composingText.length - 1)
-            if (currentTouches.isNotEmpty()) currentTouches.removeAt(currentTouches.lastIndex)
-            if (composingText.isEmpty()) {
-                ic.setComposingText("", 1)
-            } else {
-                ic.setComposingText(composingText.toString(), 1)
+            markInternalEditWindow()
+            ic.beginBatchEdit()
+            try {
+                composingText.deleteCharAt(composingText.length - 1)
+                if (currentTouches.isNotEmpty()) currentTouches.removeAt(currentTouches.lastIndex)
+                if (composingText.isEmpty()) {
+                    ic.setComposingText("", 1)
+                    ic.finishComposingText()
+                } else {
+                    ic.setComposingText(composingText.toString(), 1)
+                }
+            } finally {
+                ic.endBatchEdit()
             }
             refreshSuggestionsAsync()
             return
         }
 
-        val selected = ic.getSelectedText(0)
-        if (!TextUtils.isEmpty(selected)) {
-            ic.commitText("", 1)
-        } else {
-            ic.deleteSurroundingText(1, 0)
+        markInternalEditWindow()
+        ic.beginBatchEdit()
+        try {
+            ic.finishComposingText()
+            val selected = ic.getSelectedText(0)
+            if (!TextUtils.isEmpty(selected)) {
+                ic.commitText("", 1)
+            } else {
+                ic.deleteSurroundingText(1, 0)
+            }
+        } finally {
+            ic.endBatchEdit()
         }
-        // After deleting inside/at the end of a committed word, re-attach remaining adjacent letters so suggestions track the full word.
-        if (!isSensitiveField && activeLayer == KeyboardLayer.LETTERS) {
-            absorbAdjacentPrefixIntoComposing(ic)
-            refreshSuggestionsAsync()
-        }
+        refreshSuggestionsAsync()
+    }
+
+    private fun markInternalEditWindow() {
+        ignoreSelectionResetUntilMs = SystemClock.uptimeMillis() + 300L
     }
 
     private fun absorbAdjacentPrefixIntoComposing(ic: android.view.inputmethod.InputConnection) {
@@ -752,7 +835,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         val prefix = extracted.currentWordPrefix
         if (prefix.isEmpty()) return
 
-        ic.deleteSurroundingText(prefix.length, 0)
+        markInternalEditWindow()
         composingText.setLength(0)
         composingText.append(prefix)
         currentTouches.clear()
@@ -767,7 +850,16 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                 )
             )
         }
-        ic.setComposingText(prefix, 1)
+
+        // Prefer non-destructive setComposingRegion when cursor offset is available so editors never flicker or drop state.
+        val extractedText = ic.getExtractedText(ExtractedTextRequest(), 0)
+        val cursor = extractedText?.selectionStart ?: -1
+        if (cursor >= prefix.length && extractedText != null && extractedText.selectionStart == extractedText.selectionEnd) {
+            ic.setComposingRegion(cursor - prefix.length, cursor)
+        } else {
+            ic.deleteSurroundingText(prefix.length, 0)
+            ic.setComposingText(prefix, 1)
+        }
     }
 
     private fun commitWithAutocorrectIfNeeded(

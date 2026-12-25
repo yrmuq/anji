@@ -21,6 +21,7 @@
     <string name="status_ime_active">Anji is enabled and active</string>
     <string name="btn_enable_ime">Open Keyboard Activation Settings</string>
     <string name="btn_choose_ime">Select Anji as Active Keyboard</string>
+    <string name="section_test_keyboard">Test Keyboard</string>
     <string name="hint_test_input">Test typing, swipe-delete, and DeepSeek here…</string>
 
     <string name="section_typing">Typing &amp; Autocorrection</string>

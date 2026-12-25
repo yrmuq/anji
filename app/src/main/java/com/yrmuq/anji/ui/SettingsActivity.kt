@@ -1,5 +1,6 @@
 package com.yrmuq.anji.ui
 
+import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Typeface
 import android.net.Uri
@@ -293,11 +294,6 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun renderHomeList() {
-        val (isEnabled, isActive) = queryImeStatus()
-        if (!isEnabled || !isActive) {
-            contentContainer.addView(buildSetupCard())
-        }
-
         val items = listOf(
             Triple(SettingsSection.GENERAL, R.string.cat_general, R.string.cat_general_sub),
             Triple(SettingsSection.APPEARANCE, R.string.cat_appearance, R.string.cat_appearance_sub),
@@ -311,6 +307,20 @@ class SettingsActivity : AppCompatActivity() {
                 openSection(section)
             })
         }
+
+        // Test typing field lives at the very bottom of the main settings list (not inside General).
+        contentContainer.addView(buildTestInputCard())
+    }
+
+    private fun buildTestInputCard(): View = makeCard(getString(R.string.section_test_keyboard)) { box ->
+        box.addView(EditText(this).apply {
+            hint = getString(R.string.hint_test_input)
+            minLines = 2
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        })
     }
 
     private fun buildCategoryRow(titleText: String, subtitleText: String, onClick: () -> Unit): View {
@@ -383,27 +393,38 @@ class SettingsActivity : AppCompatActivity() {
                 (getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager)?.showInputMethodPicker()
             }
         })
-
-        if (currentSection == SettingsSection.GENERAL) {
-            box.addView(EditText(this).apply {
-                hint = getString(R.string.hint_test_input)
-                minLines = 2
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                ).apply { topMargin = dp(10) }
-            })
-        }
     }
 
     private fun queryImeStatus(): Pair<Boolean, Boolean> {
         val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
-        val isEnabled = imm?.enabledInputMethodList?.any { it.packageName == packageName } == true
-        val currentDefault = runCatching {
-            Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
-        }.getOrNull().orEmpty()
-        val isActive = currentDefault.startsWith("$packageName/")
-        return isEnabled to isActive
+        val enabledViaImm = imm?.enabledInputMethodList?.any {
+            it.packageName == packageName || it.id.startsWith("$packageName/")
+        } == true
+        val enabledViaSecure = runCatching {
+            Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_INPUT_METHODS)
+        }.getOrNull().orEmpty().split(':').any { entry ->
+            val cmp = ComponentName.unflattenFromString(entry)
+            cmp?.packageName == packageName || entry.startsWith("$packageName/")
+        }
+        val isEnabled = enabledViaImm || enabledViaSecure
+
+        // Android 14+ restricts Settings.Secure.DEFAULT_INPUT_METHOD; prefer official InputMethodManager.currentInputMethodInfo.
+        val activeViaImm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            runCatching {
+                val cur = imm?.currentInputMethodInfo
+                cur?.packageName == packageName || cur?.id?.startsWith("$packageName/") == true
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+        val activeViaSecure = runCatching {
+            val raw = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD).orEmpty()
+            val cmp = ComponentName.unflattenFromString(raw)
+            cmp?.packageName == packageName || raw.startsWith("$packageName/")
+        }.getOrDefault(false)
+
+        val isActive = activeViaImm || activeViaSecure
+        return (isEnabled || isActive) to isActive
     }
 
     private fun refreshSetupStatus() {

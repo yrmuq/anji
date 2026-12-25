@@ -21,6 +21,7 @@
     <string name="status_ime_active">Клавиатура Anji включена и активна</string>
     <string name="btn_enable_ime">Перейти к включению клавиатуры</string>
     <string name="btn_choose_ime">Выбрать Anji основной клавиатурой</string>
+    <string name="section_test_keyboard">Проверка клавиатуры</string>
     <string name="hint_test_input">Проверь набор, свайп-удаление и DeepSeek здесь…</string>
 
     <string name="section_typing">Ввод и автоисправление</string>

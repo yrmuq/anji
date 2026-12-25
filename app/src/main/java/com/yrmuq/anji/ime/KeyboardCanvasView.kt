@@ -28,6 +28,15 @@ enum class ShiftState {
     CAPS_LOCK,
 }
 
+enum class EnterKeyIcon {
+    NEWLINE,
+    SEARCH,
+    GO,
+    SEND,
+    DONE,
+    NEXT,
+}
+
 data class KeyboardPalette(
     val background: Int,
     val keyNormal: Int,
@@ -142,6 +151,13 @@ class KeyboardCanvasView @JvmOverloads constructor(
             field = value
             invalidate()
         }
+    var enterKeyIcon: EnterKeyIcon = EnterKeyIcon.NEWLINE
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
     var spaceLanguageLabel: String = "Русский"
         set(value) {
             field = value
@@ -165,10 +181,11 @@ class KeyboardCanvasView @JvmOverloads constructor(
     private var longPressOriginKey: KeyBounds? = null
     private var downX: Float = 0f
     private var downY: Float = 0f
+    private var downTimeMs: Long = 0L
 
     private val density = resources.displayMetrics.density
     private val backspaceSwipe = BackspaceSwipeController(
-        activationSlopPx = 18f * density,
+        activationSlopPx = 26f * density,
         pixelsPerChar = 18f * density,
     )
     private var isBackspaceHold = false
@@ -371,20 +388,64 @@ class KeyboardCanvasView @JvmOverloads constructor(
     }
 
     private fun drawEnterIcon(canvas: Canvas, cx: Float, cy: Float, w: Float, color: Int) {
-        val ew = w * 0.0245f
-        val eh = w * 0.0155f
         iconStrokePaint.color = color
         iconStrokePaint.strokeWidth = w * 0.0052f
+        when (enterKeyIcon) {
+            EnterKeyIcon.NEWLINE -> {
+                val ew = w * 0.0245f
+                val eh = w * 0.0155f
+                iconPath.reset()
+                iconPath.moveTo(cx + ew * 0.85f, cy - eh * 0.72f)
+                iconPath.lineTo(cx + ew * 0.85f, cy + eh * 0.32f)
+                iconPath.lineTo(cx - ew * 0.85f, cy + eh * 0.32f)
+                canvas.drawPath(iconPath, iconStrokePaint)
 
-        iconPath.reset()
-        iconPath.moveTo(cx + ew * 0.85f, cy - eh * 0.72f)
-        iconPath.lineTo(cx + ew * 0.85f, cy + eh * 0.32f)
-        iconPath.lineTo(cx - ew * 0.85f, cy + eh * 0.32f)
-        canvas.drawPath(iconPath, iconStrokePaint)
-
-        val ah = w * 0.0112f
-        canvas.drawLine(cx - ew * 0.85f, cy + eh * 0.32f, cx - ew * 0.85f + ah, cy + eh * 0.32f - ah, iconStrokePaint)
-        canvas.drawLine(cx - ew * 0.85f, cy + eh * 0.32f, cx - ew * 0.85f + ah, cy + eh * 0.32f + ah, iconStrokePaint)
+                val ah = w * 0.0112f
+                canvas.drawLine(cx - ew * 0.85f, cy + eh * 0.32f, cx - ew * 0.85f + ah, cy + eh * 0.32f - ah, iconStrokePaint)
+                canvas.drawLine(cx - ew * 0.85f, cy + eh * 0.32f, cx - ew * 0.85f + ah, cy + eh * 0.32f + ah, iconStrokePaint)
+            }
+            EnterKeyIcon.SEARCH -> {
+                val r = w * 0.0175f
+                val ox = cx - r * 0.25f
+                val oy = cy - r * 0.25f
+                canvas.drawCircle(ox, oy, r, iconStrokePaint)
+                canvas.drawLine(ox + r * 0.72f, oy + r * 0.72f, ox + r * 1.55f, oy + r * 1.55f, iconStrokePaint)
+            }
+            EnterKeyIcon.DONE -> {
+                val s = w * 0.024f
+                iconPath.reset()
+                iconPath.moveTo(cx - s * 0.90f, cy + s * 0.05f)
+                iconPath.lineTo(cx - s * 0.20f, cy + s * 0.72f)
+                iconPath.lineTo(cx + s * 0.95f, cy - s * 0.62f)
+                canvas.drawPath(iconPath, iconStrokePaint)
+            }
+            EnterKeyIcon.GO -> {
+                val ew = w * 0.024f
+                val ah = w * 0.012f
+                canvas.drawLine(cx - ew * 0.85f, cy, cx + ew * 0.85f, cy, iconStrokePaint)
+                canvas.drawLine(cx + ew * 0.85f, cy, cx + ew * 0.85f - ah, cy - ah, iconStrokePaint)
+                canvas.drawLine(cx + ew * 0.85f, cy, cx + ew * 0.85f - ah, cy + ah, iconStrokePaint)
+            }
+            EnterKeyIcon.NEXT -> {
+                val ew = w * 0.023f
+                val ah = w * 0.011f
+                canvas.drawLine(cx - ew * 0.90f, cy, cx + ew * 0.45f, cy, iconStrokePaint)
+                canvas.drawLine(cx + ew * 0.45f, cy, cx + ew * 0.45f - ah, cy - ah, iconStrokePaint)
+                canvas.drawLine(cx + ew * 0.45f, cy, cx + ew * 0.45f - ah, cy + ah, iconStrokePaint)
+                canvas.drawLine(cx + ew * 0.92f, cy - ew * 0.55f, cx + ew * 0.92f, cy + ew * 0.55f, iconStrokePaint)
+            }
+            EnterKeyIcon.SEND -> {
+                val s = w * 0.025f
+                iconFillPaint.color = color
+                iconPath.reset()
+                iconPath.moveTo(cx - s * 0.90f, cy - s * 0.72f)
+                iconPath.lineTo(cx + s * 0.98f, cy)
+                iconPath.lineTo(cx - s * 0.90f, cy + s * 0.72f)
+                iconPath.lineTo(cx - s * 0.52f, cy)
+                iconPath.close()
+                canvas.drawPath(iconPath, iconFillPaint)
+            }
+        }
     }
 
     private fun drawLongPressPopup(canvas: Canvas, origin: KeyBounds, choices: List<String>, selected: Int) {
@@ -437,6 +498,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
                 isBackspaceHold = false
                 downX = x
                 downY = y
+                downTimeMs = event.eventTime
 
                 val key = geometry.findKeyAt(x, y)
                 pressedKey = key
@@ -501,7 +563,14 @@ class KeyboardCanvasView @JvmOverloads constructor(
                 if (key != null && key.spec.action == KeyAction.BACKSPACE) {
                     if (backspaceSwipe.isSwiping) {
                         val count = backspaceSwipe.onTouchUp()
-                        listener?.onBackspaceSwipeCommit(count)
+                        if (count > 0) {
+                            listener?.onBackspaceSwipeCommit(count)
+                        } else if (event.eventTime - downTimeMs < 260L) {
+                            // Don't swallow a quick tap that barely jittered into swipe mode and returned to 0
+                            listener?.onKeyTap(key.spec, x, y, geometry)
+                        } else {
+                            listener?.onBackspaceSwipeCommit(0)
+                        }
                     } else if (!isBackspaceHold) {
                         backspaceSwipe.reset()
                         listener?.onKeyTap(key.spec, x, y, geometry)
