@@ -1,0 +1,15 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["github>yrmuq/.github"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^dictionaries/manifest\\.json$/"],
+      "matchStrings": [
+        "\"repository\":\\s*\"(?<packageName>[^\"]+)\",\\s*\"branch\":\\s*\"(?<currentValue>[^\"]+)\",\\s*\"revision\":\\s*\"(?<currentDigest>[a-f0-9]{40})\""
+      ],
+      "datasourceTemplate": "git-refs",
+      "depNameTemplate": "aosp-dictionaries"
+    }
+  ]
+}

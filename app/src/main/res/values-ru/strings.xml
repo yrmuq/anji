@@ -1,0 +1,85 @@
+<resources>
+    <string name="app_name">Anji</string>
+    <string name="ime_service_label">Клавиатура Anji</string>
+    <string name="subtype_ru">Русский (Anji)</string>
+    <string name="subtype_en">Английский (Anji)</string>
+
+    <string name="section_setup">Настройка клавиатуры</string>
+    <string name="btn_enable_ime">Включить Anji</string>
+    <string name="btn_choose_ime">Выбрать клавиатуру</string>
+    <string name="hint_test_input">Проверь набор, свайп-удаление и DeepSeek здесь…</string>
+
+    <string name="section_typing">Ввод и автоисправление</string>
+    <string name="label_aggressiveness">Сила автоисправления</string>
+    <string name="aggr_off">Выключено</string>
+    <string name="aggr_mild">Мягко</string>
+    <string name="aggr_medium">Средне</string>
+    <string name="aggr_maximum">Максимум</string>
+    <string name="label_height">Высота клавиатуры</string>
+    <string name="height_compact">Компактная</string>
+    <string name="height_normal">Обычная</string>
+    <string name="height_tall">Высокая</string>
+    <string name="label_double_space">Точка по двойному пробелу</string>
+    <string name="label_vibration">Вибрация при нажатии</string>
+    <string name="label_sound">Звук при нажатии</string>
+    <string name="label_key_popup">Всплывающая буква над пальцем</string>
+    <string name="btn_reset_touch_profile">Сбросить подстройку под промахи</string>
+    <string name="toast_touch_reset">Подстройка под промахи сброшена</string>
+
+    <string name="section_personal_dict">Мой словарь</string>
+    <string name="hint_search_personal">Поиск сохранённых слов…</string>
+    <string name="btn_add_word">Добавить</string>
+    <string name="btn_export">Экспорт</string>
+    <string name="btn_import">Импорт</string>
+    <string name="btn_delete">Удалить</string>
+    <string name="btn_edit">Изменить</string>
+    <string name="btn_save">Сохранить</string>
+    <string name="btn_reset">Сбросить</string>
+    <string name="btn_download">Скачать</string>
+    <string name="label_personal_empty">В личном словаре пока пусто</string>
+    <string name="hint_new_word">Слово</string>
+    <string name="toast_backup_exported">Личный словарь сохранён в файл</string>
+    <string name="toast_backup_imported">Личный словарь загружен</string>
+    <string name="toast_backup_error">Не удалось сохранить или загрузить файл словаря</string>
+
+    <string name="section_dictionaries">Словари и языки</string>
+    <string name="dict_tag_bundled">встроен</string>
+    <string name="dict_tag_custom">свой</string>
+    <string name="btn_import_dict_file">Импорт файла</string>
+    <string name="btn_download_dict">Скачать</string>
+    <string name="dialog_pick_locale">Выбери язык словаря</string>
+    <string name="option_custom_url">Своя ссылка…</string>
+    <string name="toast_dict_downloading">Загружаю словарь…</string>
+    <string name="toast_dict_installed">Словарь установлен</string>
+    <string name="toast_dict_error">Не удалось установить словарь</string>
+
+    <string name="section_deepseek">Плагин DeepSeek</string>
+    <string name="label_deepseek_enable">Включить плагин DeepSeek</string>
+    <string name="hint_server_url">Адрес сервера (https://api.deepseek.com/v1/chat/completions)</string>
+    <string name="hint_api_key">API-ключ</string>
+    <string name="hint_model">Модель (например, deepseek-chat)</string>
+    <string name="btn_save_connection">Сохранить подключение</string>
+    <string name="toast_saved">Сохранено</string>
+    <string name="label_presets_hint">Пресеты промптов (1 пресет запускается сразу, несколько открывают меню)</string>
+    <string name="label_presets_empty">Пресетов пока нет</string>
+    <string name="btn_add_preset">Добавить пресет</string>
+    <string name="hint_preset_name">Название (например, Перевод на EN)</string>
+    <string name="hint_preset_prompt">Промпт, который отправится вместе с текстом…</string>
+
+    <string name="section_appearance">Внешний вид и язык</string>
+    <string name="label_theme">Тема</string>
+    <string name="theme_system">Системная</string>
+    <string name="theme_light">Светлая</string>
+    <string name="theme_dark">Тёмная</string>
+    <string name="label_app_language">Язык интерфейса</string>
+    <string name="lang_system">Системный</string>
+
+    <string name="ime_undo_plugin">Вернуть</string>
+    <string name="ime_word_saved">Сохранено: %1$s</string>
+    <string name="ime_word_removed">Удалено: %1$s</string>
+    <string name="ime_swipe_delete_count">Удалить: %1$d симв.</string>
+    <string name="ime_plugin_no_text">В поле нет текста</string>
+    <string name="ime_plugin_error">Ошибка DeepSeek (%1$s)</string>
+    <string name="ime_plugin_generic_error">Не удалось выполнить запрос к DeepSeek</string>
+    <string name="toast_error_code">Ошибка (%1$s)</string>
+</resources>

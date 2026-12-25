@@ -1,0 +1,18 @@
+{
+  "repository": "https://codeberg.org/Helium314/aosp-dictionaries.git",
+  "branch": "main",
+  "revision": "ff0cd52be8d9530200fefe8b296c53d4f662091e",
+  "rawBaseUrl": "https://codeberg.org/Helium314/aosp-dictionaries/raw/commit",
+  "bundled": [
+    {
+      "locale": "ru",
+      "assetName": "main_ru.dict",
+      "upstreamPath": "dictionaries/main_ru__experimental.dict"
+    },
+    {
+      "locale": "en",
+      "assetName": "main_en.dict",
+      "upstreamPath": "dictionaries/main_en_us__experimental.dict"
+    }
+  ]
+}

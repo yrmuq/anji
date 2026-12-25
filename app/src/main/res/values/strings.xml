@@ -1,0 +1,85 @@
+<resources>
+    <string name="app_name">Anji</string>
+    <string name="ime_service_label">Anji Keyboard</string>
+    <string name="subtype_ru">Russian (Anji)</string>
+    <string name="subtype_en">English (Anji)</string>
+
+    <string name="section_setup">Keyboard Setup</string>
+    <string name="btn_enable_ime">Enable Anji</string>
+    <string name="btn_choose_ime">Switch Keyboard</string>
+    <string name="hint_test_input">Test typing, swipe-delete, and DeepSeek here…</string>
+
+    <string name="section_typing">Typing &amp; Autocorrection</string>
+    <string name="label_aggressiveness">Autocorrect strength</string>
+    <string name="aggr_off">Off</string>
+    <string name="aggr_mild">Mild</string>
+    <string name="aggr_medium">Medium</string>
+    <string name="aggr_maximum">Maximum</string>
+    <string name="label_height">Keyboard height</string>
+    <string name="height_compact">Compact</string>
+    <string name="height_normal">Normal</string>
+    <string name="height_tall">Tall</string>
+    <string name="label_double_space">Double-space inserts period</string>
+    <string name="label_vibration">Vibrate on keypress</string>
+    <string name="label_sound">Sound on keypress</string>
+    <string name="label_key_popup">Key preview popup</string>
+    <string name="btn_reset_touch_profile">Reset learned tap offsets</string>
+    <string name="toast_touch_reset">Learned tap offsets reset</string>
+
+    <string name="section_personal_dict">My Dictionary</string>
+    <string name="hint_search_personal">Search saved words…</string>
+    <string name="btn_add_word">Add</string>
+    <string name="btn_export">Export</string>
+    <string name="btn_import">Import</string>
+    <string name="btn_delete">Delete</string>
+    <string name="btn_edit">Edit</string>
+    <string name="btn_save">Save</string>
+    <string name="btn_reset">Reset</string>
+    <string name="btn_download">Download</string>
+    <string name="label_personal_empty">No personal words yet</string>
+    <string name="hint_new_word">Word</string>
+    <string name="toast_backup_exported">Personal dictionary exported</string>
+    <string name="toast_backup_imported">Personal dictionary imported</string>
+    <string name="toast_backup_error">Could not export or import backup</string>
+
+    <string name="section_dictionaries">Dictionaries &amp; Languages</string>
+    <string name="dict_tag_bundled">bundled</string>
+    <string name="dict_tag_custom">custom</string>
+    <string name="btn_import_dict_file">Import file</string>
+    <string name="btn_download_dict">Download</string>
+    <string name="dialog_pick_locale">Select target language</string>
+    <string name="option_custom_url">Custom URL…</string>
+    <string name="toast_dict_downloading">Downloading dictionary…</string>
+    <string name="toast_dict_installed">Dictionary installed</string>
+    <string name="toast_dict_error">Could not install dictionary</string>
+
+    <string name="section_deepseek">DeepSeek Plugin</string>
+    <string name="label_deepseek_enable">Enable DeepSeek plugin</string>
+    <string name="hint_server_url">Server URL (https://api.deepseek.com/v1/chat/completions)</string>
+    <string name="hint_api_key">API Key</string>
+    <string name="hint_model">Model (e.g. deepseek-chat)</string>
+    <string name="btn_save_connection">Save connection</string>
+    <string name="toast_saved">Saved</string>
+    <string name="label_presets_hint">Prompt presets (1 preset runs immediately; multiple open a picker)</string>
+    <string name="label_presets_empty">No presets yet</string>
+    <string name="btn_add_preset">Add preset</string>
+    <string name="hint_preset_name">Preset name (e.g. Translate to EN)</string>
+    <string name="hint_preset_prompt">Prompt sent with your text…</string>
+
+    <string name="section_appearance">Appearance &amp; Language</string>
+    <string name="label_theme">Theme</string>
+    <string name="theme_system">System</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="label_app_language">App language</string>
+    <string name="lang_system">System</string>
+
+    <string name="ime_undo_plugin">Undo</string>
+    <string name="ime_word_saved">Saved: %1$s</string>
+    <string name="ime_word_removed">Removed: %1$s</string>
+    <string name="ime_swipe_delete_count">Delete %1$d chars</string>
+    <string name="ime_plugin_no_text">Nothing to process</string>
+    <string name="ime_plugin_error">DeepSeek error (%1$s)</string>
+    <string name="ime_plugin_generic_error">DeepSeek request failed</string>
+    <string name="toast_error_code">Operation failed (%1$s)</string>
+</resources>

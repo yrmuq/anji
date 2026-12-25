@@ -1,0 +1,1003 @@
+package com.yrmuq.anji.ime
+
+import android.content.SharedPreferences
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.inputmethodservice.InputMethodService
+import android.media.AudioManager
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.text.InputType
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.ExtractedTextRequest
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import com.yrmuq.anji.R
+import com.yrmuq.anji.core.errors.AnjiException
+import com.yrmuq.anji.core.layout.KeyAction
+import com.yrmuq.anji.core.layout.KeySpec
+import com.yrmuq.anji.core.layout.LanguagePack
+import com.yrmuq.anji.core.layout.LanguageRegistry
+import com.yrmuq.anji.core.layout.LayoutGeometry
+import com.yrmuq.anji.core.personal.PersonalDictionary
+import com.yrmuq.anji.core.plugin.DeepSeekPlugin
+import com.yrmuq.anji.core.plugin.LastPluginReplacement
+import com.yrmuq.anji.core.plugin.PluginTriggerAction
+import com.yrmuq.anji.core.plugin.PromptPreset
+import com.yrmuq.anji.core.typing.AdaptiveTouchProfile
+import com.yrmuq.anji.core.typing.LastAutoCorrection
+import com.yrmuq.anji.core.typing.NextWordPredictor
+import com.yrmuq.anji.core.typing.SpatialBeamDecoder
+import com.yrmuq.anji.core.typing.SuggestionCandidate
+import com.yrmuq.anji.core.typing.TouchSample
+import com.yrmuq.anji.data.AnjiPreferences
+import com.yrmuq.anji.data.AppThemeMode
+import com.yrmuq.anji.data.DictionaryRepository
+import com.yrmuq.anji.data.KeyboardSettings
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener {
+
+    private enum class KeyboardLayer {
+        LETTERS,
+        SYMBOLS,
+        SYMBOLS_MORE,
+    }
+
+    private lateinit var preferences: AnjiPreferences
+    private lateinit var dictionaryRepo: DictionaryRepository
+    private val languageRegistry = LanguageRegistry()
+    private val decoder = SpatialBeamDecoder()
+    private val nextWordPredictor = NextWordPredictor()
+    private lateinit var personalDictionary: PersonalDictionary
+    private lateinit var touchProfile: AdaptiveTouchProfile
+    private lateinit var deepSeekPlugin: DeepSeekPlugin
+
+    private var settings = KeyboardSettings()
+    private var activePack: LanguagePack = languageRegistry.get("ru")
+    private var activeLayer = KeyboardLayer.LETTERS
+    private var shiftState = ShiftState.OFF
+    private var lastShiftTapMs = 0L
+    private var lastSpaceTapMs = 0L
+
+    private var isSensitiveField = false
+    private val currentTouches = ArrayList<TouchSample>()
+    private val composingText = StringBuilder()
+    private var previousWord: String? = null
+    private var lastAutoCorrection: LastAutoCorrection? = null
+    private var lastPluginReplacement: LastPluginReplacement? = null
+    private var activeSuggestions: List<SuggestionCandidate> = emptyList()
+    private var pendingAutocorrectWord: String? = null
+    private var offerSaveWord: String? = null
+    private var swipeBaseCursor: Int = -1
+    private var isPluginBusy = false
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var decodeJob: Job? = null
+    private var pluginJob: Job? = null
+
+    private lateinit var rootContainer: LinearLayout
+    private lateinit var suggestionStrip: LinearLayout
+    private lateinit var suggestionSlotsContainer: LinearLayout
+    private lateinit var presetMenuContainer: LinearLayout
+    private lateinit var pluginButton: TextView
+    private lateinit var keyboardView: KeyboardCanvasView
+
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        reloadSettings()
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        preferences = AnjiPreferences(this)
+        dictionaryRepo = DictionaryRepository(this)
+        settings = runCatching { preferences.loadSettings() }.getOrDefault(KeyboardSettings())
+        personalDictionary = runCatching { preferences.loadPersonalDictionary() }.getOrDefault(PersonalDictionary())
+        touchProfile = runCatching { preferences.loadAdaptiveTouchProfile() }.getOrDefault(AdaptiveTouchProfile())
+        deepSeekPlugin = DeepSeekPlugin(configProvider = { settings.deepSeek })
+        activePack = languageRegistry.get(settings.activeLocale)
+        preferences.registerListener(prefListener)
+
+        // Preload RU and EN dictionaries off main thread so first keystroke is instant.
+        scope.launch(Dispatchers.IO) {
+            dictionaryRepo.getDictionary(activePack.code)
+            val other = languageRegistry.nextAfter(activePack.code)
+            dictionaryRepo.getDictionary(other.code)
+        }
+    }
+
+    override fun onDestroy() {
+        preferences.unregisterListener(prefListener)
+        persistLearningState()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onCreateInputView(): View {
+        val d = resources.displayMetrics.density
+        rootContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+
+        // Inline preset menu for DeepSeek (hidden unless >1 preset is opened)
+        presetMenuContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            visibility = View.GONE
+            setPadding((8 * d).toInt(), (6 * d).toInt(), (8 * d).toInt(), (6 * d).toInt())
+        }
+        rootContainer.addView(presetMenuContainer)
+
+        // Top suggestion bar: [3 suggestions / save / undo] + [rightmost AI plugin button]
+        suggestionStrip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (44 * d).toInt(),
+            )
+            setPadding((6 * d).toInt(), (4 * d).toInt(), (6 * d).toInt(), (4 * d).toInt())
+        }
+
+        suggestionSlotsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+        }
+        suggestionStrip.addView(suggestionSlotsContainer)
+
+        pluginButton = TextView(this).apply {
+            text = deepSeekPlugin.shortBadge
+            gravity = Gravity.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setPadding((12 * d).toInt(), (6 * d).toInt(), (12 * d).toInt(), (6 * d).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                (34 * d).toInt(),
+            ).apply {
+                marginStart = (6 * d).toInt()
+            }
+            setOnClickListener { onPluginButtonClicked() }
+        }
+        suggestionStrip.addView(pluginButton)
+        rootContainer.addView(suggestionStrip)
+
+        keyboardView = KeyboardCanvasView(this).apply {
+            listener = this@AnjiInputMethodService
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (settings.heightMode.heightDp * d).toInt(),
+            )
+        }
+        rootContainer.addView(keyboardView)
+
+        applyThemeAndLayout()
+        renderSuggestionBar()
+        return rootContainer
+    }
+
+    override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
+        super.onStartInputView(info, restarting)
+        reloadSettings()
+        isSensitiveField = isSensitiveEditor(info)
+        resetComposingState(clearPreviousWord = true)
+        lastAutoCorrection = null
+        lastPluginReplacement = null
+        hidePresetMenu()
+
+        activeLayer = if (isNumericEditor(info)) KeyboardLayer.SYMBOLS else KeyboardLayer.LETTERS
+        shiftState = computeAutoShift(info)
+        applyThemeAndLayout()
+        renderSuggestionBar()
+    }
+
+    override fun onFinishInputView(finishingInput: Boolean) {
+        super.onFinishInputView(finishingInput)
+        resetComposingState(clearPreviousWord = false)
+        persistLearningState()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::keyboardView.isInitialized) {
+            applyThemeAndLayout()
+            renderSuggestionBar()
+        }
+    }
+
+    private fun reloadSettings() {
+        settings = runCatching { preferences.loadSettings() }.getOrDefault(settings)
+        activePack = languageRegistry.get(settings.activeLocale)
+        if (::keyboardView.isInitialized) {
+            val d = resources.displayMetrics.density
+            keyboardView.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (settings.heightMode.heightDp * d).toInt(),
+            )
+            keyboardView.showKeyPopup = settings.keyPopupEnabled
+            applyThemeAndLayout()
+            renderSuggestionBar()
+        }
+    }
+
+    private fun applyThemeAndLayout() {
+        if (!::keyboardView.isInitialized) return
+        val palette = resolvePalette()
+        keyboardView.palette = palette
+        keyboardView.shiftState = shiftState
+        keyboardView.showKeyPopup = settings.keyPopupEnabled
+        keyboardView.setRows(
+            when (activeLayer) {
+                KeyboardLayer.LETTERS -> activePack.letterRows
+                KeyboardLayer.SYMBOLS -> activePack.symbolRows
+                KeyboardLayer.SYMBOLS_MORE -> activePack.moreSymbolRows
+            }
+        )
+        rootContainer.setBackgroundColor(palette.background)
+        suggestionStrip.setBackgroundColor(palette.background)
+        presetMenuContainer.setBackgroundColor(palette.keyAction)
+        updatePluginButtonVisual(palette)
+    }
+
+    private fun resolvePalette(): KeyboardPalette {
+        val isNight = when (settings.themeMode) {
+            AppThemeMode.LIGHT -> false
+            AppThemeMode.DARK -> true
+            AppThemeMode.SYSTEM -> {
+                val mask = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+                mask == Configuration.UI_MODE_NIGHT_YES
+            }
+        }
+        return if (isNight) KeyboardPalette.DARK else KeyboardPalette.LIGHT
+    }
+
+    private fun updatePluginButtonVisual(palette: KeyboardPalette) {
+        val visible = deepSeekPlugin.isVisible(isSensitiveField)
+        pluginButton.visibility = if (visible) View.VISIBLE else View.GONE
+        pluginButton.text = if (isPluginBusy) "…" else deepSeekPlugin.shortBadge
+        pluginButton.isEnabled = !isPluginBusy
+        pluginButton.setTextColor(Color.WHITE)
+        val bg = GradientDrawable().apply {
+            setColor(if (isPluginBusy) palette.keyPressed else palette.keyAccent)
+            cornerRadius = 10f * resources.displayMetrics.density
+        }
+        pluginButton.background = bg
+    }
+
+    // --- KeyboardCanvasView.Listener ---
+
+    override fun onKeyTap(spec: KeySpec, touchX: Float, touchY: Float, geometry: LayoutGeometry) {
+        val ic = currentInputConnection ?: return
+        hidePresetMenu()
+
+        when (spec.action) {
+            KeyAction.SHIFT -> handleShiftTap()
+            KeyAction.SYMBOLS -> {
+                commitComposingAsIs(ic)
+                activeLayer = KeyboardLayer.SYMBOLS
+                applyThemeAndLayout()
+            }
+            KeyAction.SYMBOLS_MORE -> {
+                activeLayer = KeyboardLayer.SYMBOLS_MORE
+                applyThemeAndLayout()
+            }
+            KeyAction.LETTERS -> {
+                activeLayer = KeyboardLayer.LETTERS
+                applyThemeAndLayout()
+            }
+            KeyAction.LANGUAGE_SWITCH -> {
+                commitComposingAsIs(ic)
+                activePack = languageRegistry.nextAfter(activePack.code)
+                preferences.setActiveLocale(activePack.code)
+                activeLayer = KeyboardLayer.LETTERS
+                previousWord = null
+                lastAutoCorrection = null
+                applyThemeAndLayout()
+                refreshSuggestionsAsync()
+                scope.launch(Dispatchers.IO) { dictionaryRepo.getDictionary(activePack.code) }
+            }
+            KeyAction.BACKSPACE -> handleBackspaceTap(ic)
+            KeyAction.SPACE -> handleSpaceTap(ic)
+            KeyAction.ENTER -> handleEnterTap(ic)
+            KeyAction.CHARACTER -> handleCharacterTap(ic, spec.output, touchX, touchY)
+        }
+    }
+
+    override fun onLongPressCharacter(output: String) {
+        val ic = currentInputConnection ?: return
+        hidePresetMenu()
+        if (output.length == 1 && activePack.isWordChar(output[0]) && activeLayer == KeyboardLayer.LETTERS) {
+            val bounds = keyboardView.geometry.keyForChar(output[0])
+            val cx = bounds?.centerX ?: 0f
+            val cy = bounds?.centerY ?: 0f
+            handleCharacterTap(ic, output, cx, cy, preserveCase = true)
+        } else {
+            commitWithAutocorrectIfNeeded(ic, trailingSeparator = output)
+        }
+    }
+
+    override fun onBackspaceRepeat(deleteWord: Boolean) {
+        val ic = currentInputConnection ?: return
+        if (composingText.isNotEmpty()) {
+            if (deleteWord) {
+                resetComposingState(clearPreviousWord = false)
+                ic.setComposingText("", 1)
+                refreshSuggestionsAsync()
+            } else {
+                handleBackspaceTap(ic)
+            }
+            return
+        }
+        if (deleteWord) {
+            val before = ic.getTextBeforeCursor(48, 0)?.toString().orEmpty()
+            if (before.isEmpty()) return
+            var idx = before.length
+            while (idx > 0 && before[idx - 1].isWhitespace()) idx--
+            while (idx > 0 && !before[idx - 1].isWhitespace()) idx--
+            val toDelete = (before.length - idx).coerceAtLeast(1)
+            ic.deleteSurroundingText(toDelete, 0)
+        } else {
+            ic.deleteSurroundingText(1, 0)
+        }
+    }
+
+    override fun onBackspaceSwipeAvailableChars(): Int {
+        val ic = currentInputConnection ?: return 0
+        commitComposingAsIs(ic)
+        val extracted = ic.getExtractedText(ExtractedTextRequest(), 0)
+        if (extracted != null && extracted.selectionStart >= 0) {
+            swipeBaseCursor = extracted.selectionStart
+            return extracted.selectionStart
+        }
+        swipeBaseCursor = -1
+        return ic.getTextBeforeCursor(120, 0)?.length ?: 0
+    }
+
+    override fun onBackspaceSwipeSelectionChanged(charCount: Int) {
+        val ic = currentInputConnection ?: return
+        if (swipeBaseCursor >= 0) {
+            val start = (swipeBaseCursor - charCount).coerceAtLeast(0)
+            ic.setSelection(start, swipeBaseCursor)
+        }
+        // Show crisp visual counter in suggestion strip during swipe-delete
+        renderSwipeDeleteCounter(charCount)
+    }
+
+    override fun onBackspaceSwipeCommit(charCount: Int) {
+        val ic = currentInputConnection ?: return
+        if (charCount > 0) {
+            if (swipeBaseCursor >= 0) {
+                val start = (swipeBaseCursor - charCount).coerceAtLeast(0)
+                ic.setSelection(start, swipeBaseCursor)
+                ic.commitText("", 1)
+            } else {
+                ic.deleteSurroundingText(charCount, 0)
+            }
+            lastAutoCorrection = null
+        } else if (swipeBaseCursor >= 0) {
+            ic.setSelection(swipeBaseCursor, swipeBaseCursor)
+        }
+        swipeBaseCursor = -1
+        renderSuggestionBar()
+    }
+
+    override fun onKeyFeedback() {
+        if (settings.vibrationEnabled) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    (getSystemService(VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+                } else {
+                    @Suppress("DEPRECATION")
+                    getSystemService(VIBRATOR_SERVICE) as? Vibrator
+                }
+                vibrator?.vibrate(VibrationEffect.createOneShot(12L, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                keyboardView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            }
+        }
+        if (settings.soundEnabled) {
+            (getSystemService(AUDIO_SERVICE) as? AudioManager)?.playSoundEffect(AudioManager.FX_KEY_CLICK)
+        }
+    }
+
+    // --- Core typing handlers ---
+
+    private fun handleShiftTap() {
+        val now = System.currentTimeMillis()
+        shiftState = when (shiftState) {
+            ShiftState.OFF -> ShiftState.ONCE
+            ShiftState.ONCE -> if (now - lastShiftTapMs < 350L) ShiftState.CAPS_LOCK else ShiftState.OFF
+            ShiftState.CAPS_LOCK -> ShiftState.OFF
+        }
+        lastShiftTapMs = now
+        keyboardView.shiftState = shiftState
+    }
+
+    private fun handleCharacterTap(
+        ic: android.view.inputmethod.InputConnection,
+        rawOutput: String,
+        touchX: Float,
+        touchY: Float,
+        preserveCase: Boolean = false,
+    ) {
+        lastAutoCorrection = null
+        lastPluginReplacement = null
+        val text = if (preserveCase || shiftState == ShiftState.OFF) rawOutput else rawOutput.uppercase()
+
+        val isWordCharacter = text.length == 1 && activeLayer == KeyboardLayer.LETTERS && activePack.isWordChar(text[0])
+        if (isWordCharacter && !isSensitiveField) {
+            composingText.append(text)
+            currentTouches.add(TouchSample(touchX, touchY, text[0]))
+            ic.setComposingText(composingText.toString(), 1)
+            if (shiftState == ShiftState.ONCE) {
+                shiftState = ShiftState.OFF
+                keyboardView.shiftState = shiftState
+            }
+            refreshSuggestionsAsync()
+        } else {
+            if (composingText.isNotEmpty()) {
+                commitWithAutocorrectIfNeeded(ic, trailingSeparator = text)
+            } else {
+                ic.commitText(text, 1)
+            }
+            if (shiftState == ShiftState.ONCE) {
+                shiftState = ShiftState.OFF
+                keyboardView.shiftState = shiftState
+            }
+            if (text == "." || text == "!" || text == "?") {
+                previousWord = null
+                shiftState = ShiftState.ONCE
+                keyboardView.shiftState = shiftState
+            }
+            refreshSuggestionsAsync()
+        }
+    }
+
+    private fun handleSpaceTap(ic: android.view.inputmethod.InputConnection) {
+        val now = System.currentTimeMillis()
+        if (composingText.isEmpty() && settings.doubleSpacePeriod && (now - lastSpaceTapMs) < 380L) {
+            val before = ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+            if (before.length == 2 && before[1] == ' ' && before[0].isLetterOrDigit()) {
+                ic.deleteSurroundingText(1, 0)
+                ic.commitText(". ", 1)
+                lastSpaceTapMs = 0L
+                previousWord = null
+                shiftState = ShiftState.ONCE
+                keyboardView.shiftState = shiftState
+                refreshSuggestionsAsync()
+                return
+            }
+        }
+        lastSpaceTapMs = now
+
+        if (composingText.isNotEmpty()) {
+            commitWithAutocorrectIfNeeded(ic, trailingSeparator = " ")
+        } else {
+            ic.commitText(" ", 1)
+        }
+        refreshSuggestionsAsync()
+    }
+
+    private fun handleEnterTap(ic: android.view.inputmethod.InputConnection) {
+        if (composingText.isNotEmpty()) {
+            commitWithAutocorrectIfNeeded(ic, trailingSeparator = "")
+        }
+        val info = currentInputEditorInfo
+        val actionId = info?.imeOptions?.and(EditorInfo.IME_MASK_ACTION) ?: EditorInfo.IME_ACTION_NONE
+        val isMultiLine = (info?.inputType?.and(InputType.TYPE_TEXT_FLAG_MULTI_LINE) ?: 0) != 0
+        if (!isMultiLine && actionId != EditorInfo.IME_ACTION_NONE && actionId != EditorInfo.IME_ACTION_UNSPECIFIED) {
+            ic.performEditorAction(actionId)
+        } else {
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+        }
+        previousWord = null
+        refreshSuggestionsAsync()
+    }
+
+    private fun handleBackspaceTap(ic: android.view.inputmethod.InputConnection) {
+        // Instant one-tap undo of last autocorrection!
+        val undo = lastAutoCorrection
+        if (composingText.isEmpty() && undo != null) {
+            val expectedSuffix = undo.committedWord + undo.trailingSeparator
+            val before = ic.getTextBeforeCursor(expectedSuffix.length, 0)?.toString().orEmpty()
+            if (before == expectedSuffix) {
+                ic.deleteSurroundingText(expectedSuffix.length, 0)
+                ic.commitText(undo.originalTyped + undo.trailingSeparator, 1)
+                lastAutoCorrection = null
+                if (!isSensitiveField) {
+                    personalDictionary.observeUnknownWord(
+                        word = undo.originalTyped,
+                        locale = undo.locale,
+                        fromAutocorrectUndo = true,
+                    )
+                    persistLearningStateAsync()
+                }
+                previousWord = undo.originalTyped
+                refreshSuggestionsAsync()
+                return
+            }
+            lastAutoCorrection = null
+        }
+
+        if (composingText.isNotEmpty()) {
+            composingText.deleteCharAt(composingText.length - 1)
+            if (currentTouches.isNotEmpty()) currentTouches.removeAt(currentTouches.lastIndex)
+            if (composingText.isEmpty()) {
+                ic.setComposingText("", 1)
+            } else {
+                ic.setComposingText(composingText.toString(), 1)
+            }
+            refreshSuggestionsAsync()
+            return
+        }
+
+        val selected = ic.getSelectedText(0)
+        if (!TextUtils.isEmpty(selected)) {
+            ic.commitText("", 1)
+        } else {
+            ic.deleteSurroundingText(1, 0)
+        }
+    }
+
+    private fun commitWithAutocorrectIfNeeded(
+        ic: android.view.inputmethod.InputConnection,
+        trailingSeparator: String,
+    ) {
+        val original = composingText.toString()
+        val touchesSnapshot = currentTouches.toList()
+        val corrected = if (!isSensitiveField) pendingAutocorrectWord else null
+        val committed = corrected ?: original
+
+        ic.commitText(committed + trailingSeparator, 1)
+
+        if (!isSensitiveField && original.isNotEmpty()) {
+            val loc = activePack.code
+            if (corrected != null && !corrected.equals(original, ignoreCase = true)) {
+                lastAutoCorrection = LastAutoCorrection(
+                    originalTyped = original,
+                    committedWord = corrected,
+                    trailingSeparator = trailingSeparator,
+                    locale = loc,
+                )
+            } else {
+                lastAutoCorrection = null
+                val dict = dictionaryRepo.getDictionary(loc)
+                val known = (dict?.lookupFrequency(committed) ?: 0) > 0 || personalDictionary.contains(committed, loc)
+                if (known) {
+                    personalDictionary.recordKnownWordUse(committed, loc)
+                } else {
+                    personalDictionary.observeUnknownWord(committed, loc, fromAutocorrectUndo = false)
+                }
+            }
+
+            if (touchesSnapshot.size == committed.length) {
+                touchProfile.learnFromCommittedWord(loc, committed, touchesSnapshot, keyboardView.geometry)
+            }
+            previousWord?.let { prev ->
+                personalDictionary.recordBigram(prev, committed, loc)
+            }
+            previousWord = committed
+            persistLearningStateAsync()
+        }
+
+        resetComposingState(clearPreviousWord = false)
+    }
+
+    private fun commitComposingAsIs(ic: android.view.inputmethod.InputConnection) {
+        if (composingText.isNotEmpty()) {
+            ic.finishComposingText()
+            resetComposingState(clearPreviousWord = false)
+        }
+    }
+
+    private fun resetComposingState(clearPreviousWord: Boolean) {
+        composingText.setLength(0)
+        currentTouches.clear()
+        pendingAutocorrectWord = null
+        offerSaveWord = null
+        if (clearPreviousWord) previousWord = null
+    }
+
+    // --- Suggestions & Personal Dictionary ---
+
+    private fun refreshSuggestionsAsync() {
+        decodeJob?.cancel()
+        if (isSensitiveField) {
+            activeSuggestions = emptyList()
+            pendingAutocorrectWord = null
+            offerSaveWord = null
+            renderSuggestionBar()
+            return
+        }
+
+        val literal = composingText.toString()
+        val touches = currentTouches.toList()
+        val loc = activePack.code
+        val prev = previousWord
+        val geom = keyboardView.geometry
+        val aggressiveness = settings.aggressiveness
+
+        decodeJob = scope.launch {
+            if (literal.isEmpty()) {
+                val nextWords = withContext(Dispatchers.Default) {
+                    val dict = dictionaryRepo.getDictionary(loc)
+                    nextWordPredictor.predict(prev, loc, dict, personalDictionary, limit = 3)
+                }
+                activeSuggestions = nextWords.map { SuggestionCandidate(it, 1.0) }
+                pendingAutocorrectWord = null
+                offerSaveWord = null
+                renderSuggestionBar()
+                return@launch
+            }
+
+            val result = withContext(Dispatchers.Default) {
+                val dict = dictionaryRepo.getDictionary(loc)
+                decoder.decode(
+                    touches = touches,
+                    literalWord = literal,
+                    locale = loc,
+                    geometry = geom,
+                    adaptiveProfile = touchProfile,
+                    dictionary = dict,
+                    personalDictionary = personalDictionary,
+                    previousWord = prev,
+                    aggressiveness = aggressiveness,
+                )
+            }
+            activeSuggestions = result.suggestions
+            pendingAutocorrectWord = result.autocorrectWord
+            offerSaveWord = result.offerSaveWord
+            renderSuggestionBar()
+        }
+    }
+
+    private fun renderSuggestionBar() {
+        if (!::suggestionSlotsContainer.isInitialized) return
+        val palette = resolvePalette()
+        updatePluginButtonVisual(palette)
+        suggestionSlotsContainer.removeAllViews()
+        val d = resources.displayMetrics.density
+
+        // 1. If we just replaced text via DeepSeek, show an instant Undo chip on the left
+        val undoPlugin = lastPluginReplacement
+        if (undoPlugin != null) {
+            suggestionSlotsContainer.addView(
+                makeActionChip(
+                    label = getString(R.string.ime_undo_plugin),
+                    bgColor = palette.keyAction,
+                    textColor = palette.keyText,
+                ) {
+                    revertLastPluginReplacement()
+                }
+            )
+        }
+
+        if (isSensitiveField) return
+
+        // 2. One-tap save unknown word chip when typing a word not in dictionary
+        val saveWord = offerSaveWord
+        if (saveWord != null && composingText.isNotEmpty()) {
+            suggestionSlotsContainer.addView(
+                makeActionChip(
+                    label = "+ $saveWord",
+                    bgColor = palette.keyAction,
+                    textColor = palette.keyAccent,
+                ) {
+                    personalDictionary.addExplicit(saveWord, activePack.code)
+                    offerSaveWord = null
+                    persistLearningStateAsync()
+                    Toast.makeText(this, getString(R.string.ime_word_saved, saveWord), Toast.LENGTH_SHORT).show()
+                    refreshSuggestionsAsync()
+                }
+            )
+        }
+
+        // 3. Three suggestion slots with primary candidate in the center
+        val ordered = orderPrimaryCenter(activeSuggestions)
+        ordered.forEachIndexed { idx, cand ->
+            val isPrimary = ordered.size == 1 || (ordered.size >= 2 && idx == 1) || (ordered.size == 2 && idx == 0)
+            val tv = TextView(this).apply {
+                text = cand.word
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isPrimary) 15.5f else 14f)
+                typeface = if (isPrimary) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                setTextColor(if (isPrimary && pendingAutocorrectWord != null) palette.keyAccent else palette.keyText)
+                setPadding((8 * d).toInt(), (4 * d).toInt(), (8 * d).toInt(), (4 * d).toInt())
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+                setOnClickListener { applySuggestionTap(cand.word) }
+                setOnLongClickListener {
+                    personalDictionary.removeOrBlock(cand.word, activePack.code, suppressSystemSuggestion = true)
+                    persistLearningStateAsync()
+                    Toast.makeText(
+                        this@AnjiInputMethodService,
+                        getString(R.string.ime_word_removed, cand.word),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    refreshSuggestionsAsync()
+                    true
+                }
+            }
+            suggestionSlotsContainer.addView(tv)
+        }
+    }
+
+    private fun renderSwipeDeleteCounter(charCount: Int) {
+        if (!::suggestionSlotsContainer.isInitialized) return
+        val palette = resolvePalette()
+        suggestionSlotsContainer.removeAllViews()
+        val tv = TextView(this).apply {
+            text = if (charCount > 0) getString(R.string.ime_swipe_delete_count, charCount) else ""
+            gravity = Gravity.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextColor(palette.keyAccent)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT,
+            )
+        }
+        suggestionSlotsContainer.addView(tv)
+    }
+
+    private fun makeActionChip(label: String, bgColor: Int, textColor: Int, onClick: () -> Unit): TextView {
+        val d = resources.displayMetrics.density
+        return TextView(this).apply {
+            text = label
+            gravity = Gravity.CENTER
+            maxLines = 1
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(textColor)
+            setPadding((10 * d).toInt(), (4 * d).toInt(), (10 * d).toInt(), (4 * d).toInt())
+            background = GradientDrawable().apply {
+                setColor(bgColor)
+                cornerRadius = 8f * d
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                (32 * d).toInt(),
+            ).apply {
+                marginEnd = (6 * d).toInt()
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun orderPrimaryCenter(list: List<SuggestionCandidate>): List<SuggestionCandidate> {
+        return when (list.size) {
+            0, 1 -> list
+            2 -> listOf(list[1], list[0])
+            else -> listOf(list[1], list[0], list[2])
+        }
+    }
+
+    private fun applySuggestionTap(word: String) {
+        val ic = currentInputConnection ?: return
+        val touchesSnapshot = currentTouches.toList()
+        ic.commitText("$word ", 1)
+        if (!isSensitiveField) {
+            val loc = activePack.code
+            if (touchesSnapshot.size == word.length) {
+                touchProfile.learnFromCommittedWord(loc, word, touchesSnapshot, keyboardView.geometry)
+            }
+            previousWord?.let { prev -> personalDictionary.recordBigram(prev, word, loc) }
+            personalDictionary.recordKnownWordUse(word, loc)
+            previousWord = word
+            persistLearningStateAsync()
+        }
+        resetComposingState(clearPreviousWord = false)
+        refreshSuggestionsAsync()
+    }
+
+    // --- DeepSeek Plugin ---
+
+    private fun onPluginButtonClicked() {
+        if (isPluginBusy) return
+        when (val action = deepSeekPlugin.resolveTrigger(isSensitiveField)) {
+            PluginTriggerAction.Unavailable -> return
+            is PluginTriggerAction.RunImmediately -> {
+                hidePresetMenu()
+                runDeepSeekPreset(action.preset)
+            }
+            is PluginTriggerAction.ShowPresetMenu -> {
+                if (presetMenuContainer.visibility == View.VISIBLE) {
+                    hidePresetMenu()
+                } else {
+                    showPresetMenu(action.presets)
+                }
+            }
+        }
+    }
+
+    private fun showPresetMenu(presets: List<PromptPreset>) {
+        val palette = resolvePalette()
+        val d = resources.displayMetrics.density
+        presetMenuContainer.removeAllViews()
+
+        val scroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        for (preset in presets) {
+            row.addView(
+                makeActionChip(
+                    label = preset.name,
+                    bgColor = palette.keyNormal,
+                    textColor = palette.keyText,
+                ) {
+                    hidePresetMenu()
+                    runDeepSeekPreset(preset)
+                }
+            )
+        }
+        scroll.addView(row)
+        presetMenuContainer.addView(scroll)
+        presetMenuContainer.visibility = View.VISIBLE
+    }
+
+    private fun hidePresetMenu() {
+        if (::presetMenuContainer.isInitialized) {
+            presetMenuContainer.visibility = View.GONE
+        }
+    }
+
+    private fun runDeepSeekPreset(preset: PromptPreset) {
+        val ic = currentInputConnection ?: return
+        commitComposingAsIs(ic)
+
+        val selected = ic.getSelectedText(0)?.toString()
+        val fullText = ic.getExtractedText(ExtractedTextRequest(), 0)?.text?.toString()
+            ?: buildString {
+                append(ic.getTextBeforeCursor(4000, 0) ?: "")
+                append(ic.getTextAfterCursor(4000, 0) ?: "")
+            }
+
+        val target = deepSeekPlugin.selectTextTarget(selected, fullText)
+        if (target == null) {
+            Toast.makeText(this, R.string.ime_plugin_no_text, Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        isPluginBusy = true
+        updatePluginButtonVisual(resolvePalette())
+
+        pluginJob?.cancel()
+        pluginJob = scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    deepSeekPlugin.execute(
+                        inputText = target.textToProcess,
+                        preset = preset,
+                        isSensitiveField = isSensitiveField,
+                    )
+                }
+                val liveIc = currentInputConnection ?: return@launch
+                if (target.isSelectionOnly) {
+                    liveIc.commitText(result, 1)
+                } else {
+                    val extracted = liveIc.getExtractedText(ExtractedTextRequest(), 0)
+                    if (extracted != null) {
+                        liveIc.setSelection(0, extracted.text.length)
+                        liveIc.commitText(result, 1)
+                    } else {
+                        val beforeLen = liveIc.getTextBeforeCursor(10_000, 0)?.length ?: 0
+                        val afterLen = liveIc.getTextAfterCursor(10_000, 0)?.length ?: 0
+                        liveIc.deleteSurroundingText(beforeLen, afterLen)
+                        liveIc.commitText(result, 1)
+                    }
+                }
+                lastPluginReplacement = LastPluginReplacement(
+                    originalText = target.originalFullOrSelectedText,
+                    replacedText = result,
+                    wasSelectionOnly = target.isSelectionOnly,
+                )
+            } catch (e: AnjiException) {
+                Toast.makeText(
+                    this@AnjiInputMethodService,
+                    getString(R.string.ime_plugin_error, e.errorCode.code),
+                    Toast.LENGTH_LONG,
+                ).show()
+            } catch (_: Exception) {
+                Toast.makeText(this@AnjiInputMethodService, R.string.ime_plugin_generic_error, Toast.LENGTH_SHORT).show()
+            } finally {
+                isPluginBusy = false
+                renderSuggestionBar()
+            }
+        }
+    }
+
+    private fun revertLastPluginReplacement() {
+        val undo = lastPluginReplacement ?: return
+        val ic = currentInputConnection ?: return
+        if (undo.wasSelectionOnly) {
+            val before = ic.getTextBeforeCursor(undo.replacedText.length, 0)?.toString().orEmpty()
+            if (before == undo.replacedText) {
+                ic.deleteSurroundingText(undo.replacedText.length, 0)
+                ic.commitText(undo.originalText, 1)
+            }
+        } else {
+            val extracted = ic.getExtractedText(ExtractedTextRequest(), 0)
+            if (extracted != null) {
+                ic.setSelection(0, extracted.text.length)
+                ic.commitText(undo.originalText, 1)
+            }
+        }
+        lastPluginReplacement = null
+        renderSuggestionBar()
+    }
+
+    // --- Helpers ---
+
+    private fun persistLearningStateAsync() {
+        scope.launch(Dispatchers.IO) { persistLearningState() }
+    }
+
+    private fun persistLearningState() {
+        runCatching { preferences.savePersonalDictionary(personalDictionary) }
+        runCatching { preferences.saveAdaptiveTouchProfile(touchProfile) }
+    }
+
+    private fun isSensitiveEditor(info: EditorInfo?): Boolean {
+        if (info == null) return false
+        val inputType = info.inputType
+        val cls = inputType and InputType.TYPE_MASK_CLASS
+        val variation = inputType and InputType.TYPE_MASK_VARIATION
+        if (cls == InputType.TYPE_CLASS_TEXT) {
+            if (variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            ) {
+                return true
+            }
+        }
+        if (cls == InputType.TYPE_CLASS_NUMBER && variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD) {
+            return true
+        }
+        return false
+    }
+
+    private fun isNumericEditor(info: EditorInfo?): Boolean {
+        if (info == null) return false
+        val cls = info.inputType and InputType.TYPE_MASK_CLASS
+        return cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE
+    }
+
+    private fun computeAutoShift(info: EditorInfo?): ShiftState {
+        if (info == null || isSensitiveField) return ShiftState.OFF
+        val ic = currentInputConnection ?: return ShiftState.OFF
+        val caps = ic.getCursorCapsMode(info.inputType)
+        return if (caps != 0) ShiftState.ONCE else ShiftState.OFF
+    }
+}
