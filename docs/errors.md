@@ -31,4 +31,7 @@
 | `ANJI-E028` | Could not read the word list. |
 | `ANJI-E029` | No selected or surrounding text is available for DeepSeek. |
 | `ANJI-E030` | Could not load any displayable entries from the bundled emoji catalog. |
+| `ANJI-E031` | Invalid, incomplete or unsupported Anji backup. |
+| `ANJI-E032` | Backup exceeds the 8 MiB limit. |
+| `ANJI-E033` | Could not store the selected backup sections. |
 | `ANJI-E003` | Deprecated. Runtime dictionary downloads were removed. |

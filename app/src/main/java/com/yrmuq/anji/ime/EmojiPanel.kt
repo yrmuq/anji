@@ -19,6 +19,7 @@ import androidx.emoji2.bundled.BundledEmojiCompatConfig
 import androidx.emoji2.text.EmojiCompat
 import androidx.recyclerview.widget.RecyclerView
 import com.yrmuq.anji.R
+import com.yrmuq.anji.data.EmojiHistory
 import com.yrmuq.anji.core.emoji.EmojiCatalog
 import com.yrmuq.anji.core.emoji.EmojiEntry
 import com.yrmuq.anji.core.errors.AnjiErrorCode
@@ -55,7 +56,7 @@ internal class EmojiPanel(
         override fun onFailed(throwable: Throwable?) = load()
     }
 
-    private val store = context.getSharedPreferences("emoji_history", Context.MODE_PRIVATE)
+    private val history = EmojiHistory(context)
     private val labels = resources.getStringArray(R.array.emoji_categories)
     private val icons = listOf("🕘", "😀", "👋", "🌿", "🍕", "✈️", "⚽", "💡", "❤️", "🚩")
     private val bar = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -192,7 +193,7 @@ internal class EmojiPanel(
             }
             loadFailed = entries.isEmpty()
             bySymbol = entries.associateBy { it.symbol }
-            recent = store.getString("recent", "").orEmpty().split(' ').filter { it in bySymbol }.distinct().take(30)
+            recent = history.load().filter { it in bySymbol }
             pages.notifyDataSetChanged()
             when {
                 searching -> updateSearch()
@@ -301,7 +302,7 @@ internal class EmojiPanel(
         if (!insert(entry.symbol)) return
         if (!privateField) {
             recent = EmojiCatalog.record(recent, entry.symbol, privateField)
-            store.edit().putString("recent", recent.joinToString(" ")).apply()
+            history.edit(recent).apply()
             if (category != 0 || searching || query.isNotEmpty()) refreshRecent() else recentChanged = true
         }
         if (searching || query.isNotEmpty()) showCategory(if (recent.isEmpty()) category else 0)

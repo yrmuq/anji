@@ -31,6 +31,9 @@ enum class AnjiErrorCode(val code: String) {
     DICT_TEXT_READ("ANJI-E028"),
     DEEPSEEK_NO_TEXT("ANJI-E029"),
     EMOJI_CATALOG("ANJI-E030"),
+    BACKUP_FORMAT("ANJI-E031"),
+    BACKUP_SIZE("ANJI-E032"),
+    BACKUP_RESTORE("ANJI-E033"),
 }
 
 class AnjiException(

@@ -2,6 +2,7 @@ package com.yrmuq.anji.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.yrmuq.anji.core.emoji.EmojiCatalog
 import com.yrmuq.anji.core.errors.AnjiErrorCode
 import com.yrmuq.anji.core.errors.AnjiException
 import com.yrmuq.anji.core.personal.PersonalDictionary
@@ -10,7 +11,6 @@ import com.yrmuq.anji.core.plugin.PromptPreset
 import com.yrmuq.anji.core.typing.AdaptiveTouchProfile
 import com.yrmuq.anji.core.typing.WordReplacementRule
 import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
 
 enum class AppThemeMode {
@@ -38,6 +38,16 @@ data class KeyboardSettings(
     val wordReplacements: List<WordReplacementRule> = emptyList(),
 )
 
+internal class EmojiHistory(context: Context) {
+    private val store = context.getSharedPreferences("emoji_history", Context.MODE_PRIVATE)
+
+    fun load() = store.getString("recent", "").orEmpty().split(' ')
+        .filter(String::isNotEmpty).distinct().take(EmojiCatalog.RECENT_LIMIT)
+
+    fun edit(symbols: List<String>): SharedPreferences.Editor =
+        store.edit().putString("recent", symbols.joinToString(" "))
+}
+
 class AnjiPreferences(context: Context) {
     private val appContext = context.applicationContext
     private val prefs: SharedPreferences =
@@ -47,6 +57,12 @@ class AnjiPreferences(context: Context) {
     private val touchProfileFile: File get() = File(appContext.filesDir, "adaptive_touch_profile.json")
 
     companion object {
+        // The IME and settings run in the same process. Keep their live objects in sync
+        // so a delayed learning-state save cannot overwrite a restore.
+        private val storageLock = Any()
+        private var liveDictionary: PersonalDictionary? = null
+        private var liveTouch: AdaptiveTouchProfile? = null
+
         private const val PREFS_NAME = "anji_preferences"
         private const val KEY_SCHEMA_VERSION = "schema_version"
         private const val CURRENT_SCHEMA_VERSION = 2
@@ -146,6 +162,10 @@ class AnjiPreferences(context: Context) {
     }
 
     fun saveSettings(settings: KeyboardSettings) {
+        editSettings(settings).apply()
+    }
+
+    private fun editSettings(settings: KeyboardSettings) =
         prefs.edit()
             .putInt(KEY_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION)
             .putString(KEY_ACTIVE_LOCALE, settings.activeLocale)
@@ -160,10 +180,8 @@ class AnjiPreferences(context: Context) {
             .putString(KEY_DS_URL, settings.deepSeek.serverUrl)
             .putString(KEY_DS_API_KEY, settings.deepSeek.apiKey)
             .putString(KEY_DS_MODEL, settings.deepSeek.model)
-            .putString(KEY_DS_PRESETS, serializePresets(settings.deepSeek.presets))
-            .putString(KEY_WORD_REPLACEMENTS, serializeWordReplacements(settings.wordReplacements))
-            .apply()
-    }
+            .putString(KEY_DS_PRESETS, serializePresets(settings.deepSeek.presets).toString())
+            .putString(KEY_WORD_REPLACEMENTS, serializeWordReplacements(settings.wordReplacements).toString())
 
     fun setActiveLocale(locale: String) {
         prefs.edit().putString(KEY_ACTIVE_LOCALE, locale.lowercase()).apply()
@@ -177,56 +195,91 @@ class AnjiPreferences(context: Context) {
         prefs.unregisterOnSharedPreferenceChangeListener(listener)
     }
 
-    fun loadPersonalDictionary(): PersonalDictionary {
-        val dict = PersonalDictionary()
-        val file = personalDictFile
-        if (!file.exists()) return dict
-        try {
-            dict.importJson(file.readText(Charsets.UTF_8), merge = false)
-        } catch (e: Exception) {
-            throw AnjiException(AnjiErrorCode.PERSONAL_DICT_STORAGE, "Failed to load personal dictionary", e)
+    fun loadPersonalDictionary(): PersonalDictionary = synchronized(storageLock) {
+        liveDictionary ?: PersonalDictionary().also { dict ->
+            try {
+                if (personalDictFile.exists()) dict.importJson(personalDictFile.readText(), merge = false)
+            } catch (e: Exception) {
+                throw AnjiException(AnjiErrorCode.PERSONAL_DICT_STORAGE, "Failed to load personal dictionary", e)
+            }
+            liveDictionary = dict
         }
-        return dict
     }
 
-    fun savePersonalDictionary(dict: PersonalDictionary) {
+    fun loadAdaptiveTouchProfile(): AdaptiveTouchProfile = synchronized(storageLock) {
+        liveTouch ?: AdaptiveTouchProfile().also { profile ->
+            try {
+                if (touchProfileFile.exists()) profile.importJson(touchProfileFile.readText())
+            } catch (e: AnjiException) {
+                throw e
+            } catch (e: Exception) {
+                throw AnjiException(AnjiErrorCode.ADAPTIVE_TOUCH_STORAGE, "Failed to load touch profile", e)
+            }
+            liveTouch = profile
+        }
+    }
+
+    private fun writeFile(file: File, json: String, code: AnjiErrorCode) {
+        val tmp = File(file.parentFile, file.name + ".tmp")
         try {
-            val tmp = File(appContext.filesDir, "personal_dictionary.json.tmp")
-            tmp.writeText(dict.exportJson(), Charsets.UTF_8)
-            if (!tmp.renameTo(personalDictFile)) {
-                personalDictFile.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
-                tmp.delete()
+            tmp.writeText(json)
+            check(tmp.renameTo(file))
+        } catch (e: Exception) {
+            tmp.delete()
+            throw AnjiException(code, "Could not save keyboard data", e)
+        }
+    }
+
+    fun savePersonalDictionary(dict: PersonalDictionary) = synchronized(storageLock) {
+        writeFile(personalDictFile, dict.exportJson(), AnjiErrorCode.PERSONAL_DICT_SAVE)
+    }
+
+    fun saveAdaptiveTouchProfile(profile: AdaptiveTouchProfile) = synchronized(storageLock) {
+        val json = profile.exportJson()
+        writeFile(touchProfileFile, json, AnjiErrorCode.ADAPTIVE_TOUCH_SAVE)
+        if (profile !== liveTouch) liveTouch?.importJson(json)
+    }
+
+    internal fun snapshot(selected: Set<BackupSection>): AnjiBackup = synchronized(storageLock) {
+        AnjiBackup(
+            sections = selected,
+            settings = loadSettings(),
+            dictionary = if (BackupSection.DICTIONARY in selected) loadPersonalDictionary().exportJson() else null,
+            touch = if (BackupSection.TOUCH in selected) loadAdaptiveTouchProfile().exportJson() else null,
+            recent = if (BackupSection.EMOJI in selected) EmojiHistory(appContext).load() else emptyList(),
+        )
+    }
+
+    internal fun restore(backup: AnjiBackup, selected: Set<BackupSection>) = synchronized(storageLock) {
+        val before = snapshot(selected)
+        val current = loadSettings()
+        val updated = backup.settingsFor(current, selected)
+        val history = EmojiHistory(appContext)
+        val rollback = mutableListOf<() -> Unit>()
+        try {
+            if (BackupSection.DICTIONARY in selected) {
+                writeFile(personalDictFile, requireNotNull(backup.dictionary), AnjiErrorCode.PERSONAL_DICT_SAVE)
+                rollback.add { writeFile(personalDictFile, before.dictionary!!, AnjiErrorCode.PERSONAL_DICT_SAVE) }
+            }
+            if (BackupSection.TOUCH in selected) {
+                writeFile(touchProfileFile, requireNotNull(backup.touch), AnjiErrorCode.ADAPTIVE_TOUCH_SAVE)
+                rollback.add { writeFile(touchProfileFile, before.touch!!, AnjiErrorCode.ADAPTIVE_TOUCH_SAVE) }
+            }
+            if (BackupSection.EMOJI in selected) {
+                rollback.add { history.edit(before.recent).commit() }
+                check(history.edit(backup.recent).commit())
+            }
+            if (current != updated) {
+                rollback.add { editSettings(current).commit() }
+                check(editSettings(updated).commit())
             }
         } catch (e: Exception) {
-            throw AnjiException(AnjiErrorCode.PERSONAL_DICT_SAVE, "Failed to save personal dictionary", e)
+            rollback.asReversed().forEach { undo -> runCatching(undo).onFailure(e::addSuppressed) }
+            throw AnjiException(AnjiErrorCode.BACKUP_RESTORE, "Restore failed", e)
         }
-    }
-
-    fun loadAdaptiveTouchProfile(): AdaptiveTouchProfile {
-        val profile = AdaptiveTouchProfile()
-        val file = touchProfileFile
-        if (!file.exists()) return profile
-        try {
-            profile.importJson(file.readText(Charsets.UTF_8))
-        } catch (e: AnjiException) {
-            throw e
-        } catch (e: Exception) {
-            throw AnjiException(AnjiErrorCode.ADAPTIVE_TOUCH_STORAGE, "Failed to load adaptive touch profile", e)
-        }
-        return profile
-    }
-
-    fun saveAdaptiveTouchProfile(profile: AdaptiveTouchProfile) {
-        try {
-            val tmp = File(appContext.filesDir, "adaptive_touch_profile.json.tmp")
-            tmp.writeText(profile.exportJson(), Charsets.UTF_8)
-            if (!tmp.renameTo(touchProfileFile)) {
-                touchProfileFile.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
-                tmp.delete()
-            }
-        } catch (e: Exception) {
-            throw AnjiException(AnjiErrorCode.ADAPTIVE_TOUCH_SAVE, "Failed to save adaptive touch profile", e)
-        }
+        if (BackupSection.DICTIONARY in selected) loadPersonalDictionary().importJson(backup.dictionary!!, merge = false)
+        if (BackupSection.TOUCH in selected) loadAdaptiveTouchProfile().importJson(backup.touch!!)
+        updated
     }
 
     private fun parsePresets(raw: String?): List<PromptPreset> {
@@ -249,19 +302,6 @@ class AnjiPreferences(context: Context) {
         return list
     }
 
-    private fun serializePresets(presets: List<PromptPreset>): String {
-        val arr = JSONArray()
-        for (p in presets) {
-            arr.put(
-                JSONObject()
-                    .put("id", p.id)
-                    .put("name", p.name)
-                    .put("prompt", p.prompt)
-            )
-        }
-        return arr.toString()
-    }
-
     private fun parseWordReplacements(raw: String?): List<WordReplacementRule> {
         if (raw.isNullOrBlank()) return emptyList()
         val arr = try {
@@ -280,19 +320,6 @@ class AnjiPreferences(context: Context) {
             }
         }
         return list
-    }
-
-    private fun serializeWordReplacements(rules: List<WordReplacementRule>): String {
-        val arr = JSONArray()
-        for (r in rules) {
-            arr.put(
-                JSONObject()
-                    .put("id", r.id)
-                    .put("trigger", r.trigger)
-                    .put("replacement", r.replacement)
-            )
-        }
-        return arr.toString()
     }
 
     private inline fun <reified T : Enum<T>> parseEnum(raw: String?, defaultValue: T): T {

@@ -42,8 +42,25 @@
     <string name="btn_save">Save</string>
     <string name="label_personal_empty">Empty list</string>
     <string name="hint_new_word">Word</string>
-    <string name="toast_backup_exported">Dictionary saved</string>
-    <string name="toast_backup_imported">Dictionary loaded</string>
+    <string name="cat_data">Data</string>
+    <string name="backup_export_title">Export data</string>
+    <string name="backup_import_title">Import data</string>
+    <string name="backup_all">Select all</string>
+    <string name="backup_replacements">Word replacements</string>
+    <string name="backup_dictionary">Personal dictionary</string>
+    <string name="backup_plugins">Plugin settings</string>
+    <string name="backup_app">App settings</string>
+    <string name="backup_touch">Touch adaptation</string>
+    <string name="backup_emoji">Recent emoji</string>
+    <string name="backup_key_warning">Plugin settings include your DeepSeek API key in plain text. Keep this file private.</string>
+    <string name="backup_replace_warning">Import will replace all data in the selected sections, even if they are empty in the backup.</string>
+    <string name="toast_backup_exported">Backup saved</string>
+    <string name="toast_backup_imported">Data imported</string>
+    <string name="backup_invalid">Invalid or unsupported Anji backup (%1$s)</string>
+    <string name="backup_too_large">Backup exceeds 8 MB (%1$s)</string>
+    <string name="backup_read_failed">Could not read the file (%1$s)</string>
+    <string name="backup_write_failed">Could not save the file (%1$s)</string>
+    <string name="backup_restore_failed">Could not restore the data (%1$s)</string>
 
     <string name="dict_updated_on">Updated %1$s</string>
     <string name="dict_updated_unknown">Bundled</string>
