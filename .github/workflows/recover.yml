@@ -9,9 +9,11 @@ on:
       tag: {type: string}
       reservation: {type: string}
       commit: {type: string}
-permissions: {contents: write, actions: read}
+permissions: {contents: read}
 jobs:
   recover:
+    # GitHub validates the shared Pages job even when Android skips it.
+    permissions: {contents: write, actions: read, pages: write, id-token: write}
     if: github.ref == 'refs/heads/main'
     uses: yrmuq/.github/.github/workflows/recover.yml@main
     with:
