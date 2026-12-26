@@ -1,0 +1,23 @@
+profile: android
+name: anji
+id: com.yrmuq.anji
+ecosystem: gradle
+architectures: [universal]
+formats: [apk]
+versions: [VERSION]
+inputs: [.github/scripts/device.py, .github/scripts/check-infra.sh]
+android:
+  activity: .ui.SettingsActivity
+  dev:
+    alias: anji-dev
+    certificate: d042c18c811b9da2bec2858382d51202e1274f2b43f3ec2a92315d17f292d222
+  release:
+    alias: anji-release
+    certificate: 7f122d4a963cf134f31a0361f86148c3b2f9555ce0caead96e72923a539fce71
+commands:
+  check: sh .github/scripts/check-infra.sh
+  apk: |
+    ./gradlew testDebugUnitTest "assemble${VARIANT^}" --build-cache --no-daemon -PanjiVersionName="$VERSION_NAME" -PanjiVersionCode="$CODE"
+    cp "app/build/outputs/apk/$VARIANT/"*-unsigned.apk unsigned.apk
+  seed: python3 .github/scripts/device.py seed
+  test: python3 .github/scripts/device.py test

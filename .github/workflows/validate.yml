@@ -1,0 +1,10 @@
+name: Infrastructure
+on:
+  push:
+    branches: [main, dev]
+    paths: ['.github/**', 'chit/**', 'docs/**', 'assets/**', README.md, renovate.json, VERSION]
+  workflow_dispatch:
+permissions: {contents: read}
+jobs:
+  validate:
+    uses: yrmuq/.github/.github/workflows/validate.yml@main
