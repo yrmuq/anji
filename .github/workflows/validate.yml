@@ -2,7 +2,7 @@ name: Infrastructure
 on:
   push:
     branches: [main, dev]
-    paths: ['.github/**', 'chit/**', 'docs/**', 'assets/**', README.md, renovate.json, VERSION]
+    paths: ['.github/**', 'chit/**', 'docs/**', 'assets/**', README.md, .trivyignore.yaml, renovate.json, VERSION]
   workflow_dispatch:
 permissions: {contents: read}
 jobs:
