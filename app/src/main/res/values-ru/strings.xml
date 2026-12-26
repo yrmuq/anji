@@ -9,9 +9,8 @@
     <string name="cat_dictionaries">Словари</string>
     <string name="cat_plugins">Плагины</string>
 
-    <string name="section_setup">Клавиатура</string>
-    <string name="btn_enable_ime">Включить</string>
-    <string name="version_header_format">Anji: %1$s</string>
+    <string name="section_setup">Подключение</string>
+    <string name="btn_enable_ime">Подключить</string>
     <string name="cd_up_to_date">Последняя версия</string>
     <string name="cd_update_available">Доступно обновление</string>
     <string name="cd_back">Назад</string>
@@ -66,10 +65,12 @@
     <string name="dialog_delete_preset_confirm">Удалить пресет «%1$s»?</string>
 
     <string name="section_about">О программе</string>
+    <string name="label_about_name_prefix">Название:</string>
     <string name="label_about_repository">Репозиторий:</string>
     <string name="label_about_github">GitHub</string>
     <string name="label_about_license_prefix">Лицензия:</string>
     <string name="label_about_license_value">GPL-3.0</string>
+    <string name="label_about_version_prefix">Версия:</string>
 
     <string name="label_material_you">Material You</string>
     <string name="label_theme">Тема</string>

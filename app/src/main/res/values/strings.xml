@@ -9,9 +9,8 @@
     <string name="cat_dictionaries">Dictionaries</string>
     <string name="cat_plugins">Plugins</string>
 
-    <string name="section_setup">Keyboard</string>
-    <string name="btn_enable_ime">Enable</string>
-    <string name="version_header_format">Anji: %1$s</string>
+    <string name="section_setup">Connection</string>
+    <string name="btn_enable_ime">Connect</string>
     <string name="cd_up_to_date">Up to date</string>
     <string name="cd_update_available">Update available</string>
     <string name="cd_back">Back</string>
@@ -66,10 +65,12 @@
     <string name="dialog_delete_preset_confirm">Delete preset “%1$s”?</string>
 
     <string name="section_about">About</string>
+    <string name="label_about_name_prefix">Name:</string>
     <string name="label_about_repository">Repository:</string>
     <string name="label_about_github">GitHub</string>
     <string name="label_about_license_prefix">License:</string>
     <string name="label_about_license_value">GPL-3.0</string>
+    <string name="label_about_version_prefix">Version:</string>
 
     <string name="label_material_you">Material You</string>
     <string name="label_theme">Theme</string>

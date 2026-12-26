@@ -95,7 +95,7 @@ class SettingsActivity : AppCompatActivity() {
     private var lastKnownEnabled: Boolean? = null
     private var updateCheckResult: UpdateCheckResult = UpdateCheckResult.UpToDate
     private var versionBadgeView: AnjiVersionBadgeView? = null
-    private var versionStatusCard: LinearLayout? = null
+    private var versionStatusRow: LinearLayout? = null
 
     private lateinit var screenHost: FrameLayout
     private lateinit var mainScroll: ScrollView
@@ -416,15 +416,13 @@ class SettingsActivity : AppCompatActivity() {
         deepSeekConnectionContainer = null
         dictListContainer = null
         versionBadgeView = null
-        versionStatusCard = null
+        versionStatusRow = null
 
         val enabled = isKeyboardEnabled()
         lastKnownEnabled = enabled
 
         if (!enabled) {
             mainContainer.addView(buildEnableCard())
-        } else {
-            mainContainer.addView(buildVersionBannerCard())
         }
 
         mainContainer.addView(buildAppearanceCard())
@@ -435,7 +433,7 @@ class SettingsActivity : AppCompatActivity() {
         mainContainer.addView(buildAboutCard())
     }
 
-    // --- Top Block: Enable (when disabled) OR Compact Version Status (when enabled) ---
+    // --- Top Block: Connection (shown only while Anji is not yet enabled) ---
 
     private fun buildEnableCard(): View = AnjiUiComponents.makeCard(this, palette, getString(R.string.section_setup)) { box ->
         box.addView(
@@ -455,46 +453,8 @@ class SettingsActivity : AppCompatActivity() {
         )
     }
 
-    private fun buildVersionBannerCard(): View {
-        val versionStr = currentAppVersionName()
-        val card = AnjiUiComponents.makeCard(this, palette, heading = null) { box ->
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            row.addView(TextView(this).apply {
-                text = getString(R.string.version_header_format, versionStr)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(palette.text)
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            })
-            val badge = AnjiVersionBadgeView(
-                context = this,
-                palette = palette,
-                initialState = if (updateCheckResult is UpdateCheckResult.UpdateAvailable) {
-                    VersionBadgeState.UPDATE_AVAILABLE
-                } else {
-                    VersionBadgeState.UP_TO_DATE
-                },
-            ).apply {
-                contentDescription = if (updateCheckResult is UpdateCheckResult.UpdateAvailable) {
-                    getString(R.string.cd_update_available)
-                } else {
-                    getString(R.string.cd_up_to_date)
-                }
-            }
-            versionBadgeView = badge
-            row.addView(badge)
-            box.addView(row)
-        }
-        versionStatusCard = card
-        bindVersionCardClick()
-        return card
-    }
-
     private fun bindVersionCardClick() {
-        val card = versionStatusCard ?: return
+        val row = versionStatusRow ?: return
         val badge = versionBadgeView ?: return
         when (val res = updateCheckResult) {
             is UpdateCheckResult.UpdateAvailable -> {
@@ -505,15 +465,15 @@ class SettingsActivity : AppCompatActivity() {
                         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(res.releasesUrl)))
                     }
                 }
-                card.isClickable = true
-                card.setOnClickListener(openReleases)
+                row.isClickable = true
+                row.setOnClickListener(openReleases)
                 badge.setOnClickListener(openReleases)
             }
             UpdateCheckResult.UpToDate -> {
                 badge.badgeState = VersionBadgeState.UP_TO_DATE
                 badge.contentDescription = getString(R.string.cd_up_to_date)
-                card.isClickable = false
-                card.setOnClickListener(null)
+                row.isClickable = false
+                row.setOnClickListener(null)
                 badge.setOnClickListener(null)
             }
         }
@@ -949,6 +909,31 @@ class SettingsActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2.25f)
         }
 
+        val namePrefix = getString(R.string.label_about_name_prefix).trimEnd()
+        val appName = getString(R.string.app_name)
+        val nameSpan = SpannableStringBuilder("$namePrefix ").apply {
+            val start = length
+            append(appName)
+            setSpan(
+                ForegroundColorSpan(palette.text),
+                start,
+                length,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
+            setSpan(
+                android.text.style.StyleSpan(Typeface.BOLD),
+                start,
+                length,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
+        }
+        textCol.addView(TextView(this).apply {
+            text = nameSpan
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            setTextColor(palette.muted)
+            setPadding(0, dp(2), 0, dp(6))
+        })
+
         val repoPrefix = getString(R.string.label_about_repository).trimEnd()
         val githubWord = getString(R.string.label_about_github)
         val repoSpan = SpannableStringBuilder("$repoPrefix ").apply {
@@ -979,7 +964,7 @@ class SettingsActivity : AppCompatActivity() {
             setTextColor(palette.muted)
             highlightColor = Color.TRANSPARENT
             movementMethod = LinkMovementMethod.getInstance()
-            setPadding(0, dp(2), 0, dp(8))
+            setPadding(0, dp(2), 0, dp(6))
         })
 
         val licensePrefix = getString(R.string.label_about_license_prefix).trimEnd()
@@ -998,8 +983,55 @@ class SettingsActivity : AppCompatActivity() {
             text = licenseSpan
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
             setTextColor(palette.muted)
-            setPadding(0, dp(2), 0, dp(2))
+            setPadding(0, dp(2), 0, dp(6))
         })
+
+        val versionPrefix = getString(R.string.label_about_version_prefix).trimEnd()
+        val versionStr = currentAppVersionName()
+        val versionSpan = SpannableStringBuilder("$versionPrefix ").apply {
+            val start = length
+            append(versionStr)
+            setSpan(
+                ForegroundColorSpan(palette.text),
+                start,
+                length,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
+        }
+        val versionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2), 0, dp(2))
+        }
+        versionRow.addView(TextView(this).apply {
+            text = versionSpan
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            setTextColor(palette.muted)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = dp(8) }
+        })
+        val badge = AnjiVersionBadgeView(
+            context = this,
+            palette = palette,
+            initialState = if (updateCheckResult is UpdateCheckResult.UpdateAvailable) {
+                VersionBadgeState.UPDATE_AVAILABLE
+            } else {
+                VersionBadgeState.UP_TO_DATE
+            },
+        ).apply {
+            contentDescription = if (updateCheckResult is UpdateCheckResult.UpdateAvailable) {
+                getString(R.string.cd_update_available)
+            } else {
+                getString(R.string.cd_up_to_date)
+            }
+        }
+        versionBadgeView = badge
+        versionStatusRow = versionRow
+        versionRow.addView(badge)
+        bindVersionCardClick()
+        textCol.addView(versionRow)
 
         row.addView(textCol)
         box.addView(row)
