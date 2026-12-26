@@ -2,7 +2,7 @@
 
 - `.github/project.yml` and `.github/workflows/` — Android app inputs and callers for shared APK checks, isolated signing, dev draft, stable release, recovery, Trivy and synchronization.
 - `.github/scripts/device.py` — emulator upgrade data, keyboard and settings checks, theme captures and Russian large-text smoke test. `.github/scripts/check-infra.sh` checks resource and error catalog parity.
-- `app/build.gradle.kts` and `app/proguard-rules.pro` — Android build config with shared R8 minification & resource shrinking for both `release` and `dev` builds.
+- `app/build.gradle.kts` and `app/proguard-rules.pro` — unsigned `release` and `dev` APKs with the same R8 minification and resource shrinking.
 - `dictionaries/manifest.json` — pinned `Helium314/aosp-dictionaries` revision and bundled RU/EN asset paths tracked by `renovate.json` and fetched by Gradle `fetchBundledDictionaries`.
 - `app/src/main/java/com/yrmuq/anji/core/errors/` — `AnjiErrorCode` and `AnjiException` aligned with `docs/errors.md`.
 - `app/src/main/java/com/yrmuq/anji/core/emoji/` — `EmojiCatalog` reads Renovate-tracked JEmoji data for bilingual search, filtering and recent choices. `EmojiDeletion` finds whole emoji boundaries for Backspace.

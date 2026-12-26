@@ -17,31 +17,6 @@ val baseVersion = if (versionFile.exists()) versionFile.readText().trim().ifEmpt
 val resolvedVersionName = (findProperty("anjiVersionName") as String?) ?: baseVersion
 val resolvedVersionCode = (findProperty("anjiVersionCode") as String?)?.toIntOrNull() ?: 1
 
-fun resolveSigningFile(envName: String, sharedFallback: String): File? {
-    val fromEnv = System.getenv(envName)?.trim()
-    if (!fromEnv.isNullOrEmpty()) {
-        val f = File(fromEnv)
-        if (f.isFile) return f
-    }
-    val fallback = File(sharedFallback)
-    return if (fallback.isFile) fallback else null
-}
-
-fun resolveSigningPassword(envName: String, sharedFallback: String): String? {
-    val fromEnv = System.getenv(envName)?.trim()
-    if (!fromEnv.isNullOrEmpty()) {
-        val maybeFile = File(fromEnv)
-        return if (maybeFile.isFile) maybeFile.readText().trim() else fromEnv
-    }
-    val fallback = File(sharedFallback)
-    return if (fallback.isFile) fallback.readText().trim() else null
-}
-
-val devStoreFile = resolveSigningFile("ANJI_ANDROID_DEV_KEYSTORE", "/shared/private/anji/ANJI_ANDROID_DEV_KEYSTORE")
-val devStorePassword = resolveSigningPassword("ANJI_ANDROID_DEV_PASSWORD", "/shared/private/anji/ANJI_ANDROID_DEV_PASSWORD")
-val releaseStoreFile = resolveSigningFile("ANJI_ANDROID_RELEASE_KEYSTORE", "/shared/private/anji/ANJI_ANDROID_RELEASE_KEYSTORE")
-val releaseStorePassword = resolveSigningPassword("ANJI_ANDROID_RELEASE_PASSWORD", "/shared/private/anji/ANJI_ANDROID_RELEASE_PASSWORD")
-
 android {
     namespace = "com.yrmuq.anji"
     compileSdk = 37
@@ -52,25 +27,6 @@ android {
         targetSdk = 37
         versionCode = resolvedVersionCode
         versionName = resolvedVersionName
-    }
-
-    signingConfigs {
-        if (devStoreFile != null && !devStorePassword.isNullOrEmpty()) {
-            create("devSigned") {
-                storeFile = devStoreFile
-                storePassword = devStorePassword
-                keyAlias = "anji-dev"
-                keyPassword = devStorePassword
-            }
-        }
-        if (releaseStoreFile != null && !releaseStorePassword.isNullOrEmpty()) {
-            create("releaseSigned") {
-                storeFile = releaseStoreFile
-                storePassword = releaseStorePassword
-                keyAlias = "anji-release"
-                keyPassword = releaseStorePassword
-            }
-        }
     }
 
     buildTypes {
@@ -85,7 +41,6 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfigs.findByName("releaseSigned")?.let { signingConfig = it }
         }
         create("dev") {
             initWith(getByName("release"))
@@ -93,7 +48,6 @@ android {
             if (!resolvedVersionName.contains("-dev")) {
                 versionNameSuffix = "-dev"
             }
-            signingConfigs.findByName("devSigned")?.let { signingConfig = it }
             matchingFallbacks += listOf("release", "debug")
         }
     }
