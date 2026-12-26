@@ -91,4 +91,22 @@
     <string name="ime_plugin_no_text">Нет текста (%1$s)</string>
     <string name="ime_plugin_error">DeepSeek: ошибка (%1$s)</string>
     <string name="toast_error_code">Ошибка (%1$s)</string>
+
+    <string name="emoji_search">Поиск эмодзи</string>
+    <string name="emoji_clear">Очистить поиск</string>
+    <string name="emoji_loading">Загрузка…</string>
+    <string name="emoji_no_recent">Нет недавних эмодзи</string>
+    <string name="emoji_no_results">Ничего не найдено</string>
+    <string-array name="emoji_categories">
+        <item>Недавние</item>
+        <item>Смайлы</item>
+        <item>Люди</item>
+        <item>Природа</item>
+        <item>Еда</item>
+        <item>Места</item>
+        <item>Занятия</item>
+        <item>Предметы</item>
+        <item>Символы</item>
+        <item>Флаги</item>
+    </string-array>
 </resources>

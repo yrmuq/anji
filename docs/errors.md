@@ -30,4 +30,5 @@
 | `ANJI-E027` | Unsupported binary dictionary version. |
 | `ANJI-E028` | Could not read the word list. |
 | `ANJI-E029` | No selected or surrounding text is available for DeepSeek. |
+| `ANJI-E030` | Could not load any displayable entries from the bundled emoji catalog. |
 | `ANJI-E003` | Deprecated. Runtime dictionary downloads were removed. |

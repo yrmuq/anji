@@ -16,3 +16,8 @@ It incorporates or adapts the following open-source components under compatible 
 ## Bundled Offline Dictionaries
 - **Upstream:** [Helium314/aosp-dictionaries](https://codeberg.org/Helium314/aosp-dictionaries)
 - **License:** CC BY 4.0 (source lists for `main_ru__experimental.dict` and `main_en_us__experimental.dict`, fetched at build time from the pinned commit in `dictionaries/manifest.json`).
+
+## Offline emoji panel
+- [JEmoji and JEmoji Languages](https://github.com/felldo/JEmoji) provide the catalog and localized search data under [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+- [AndroidX Emoji2](https://github.com/androidx/androidx/tree/androidx-main/emoji2) renders emoji under [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+- [Noto Color Emoji](https://github.com/googlefonts/noto-emoji), copyright 2022 Google Inc., is bundled under the SIL Open Font License 1.1. The APK includes `LICENSE_OFL` and `LICENSE_UNICODE`.

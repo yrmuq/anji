@@ -30,6 +30,7 @@ enum class AnjiErrorCode(val code: String) {
     DICT_VERSION("ANJI-E027"),
     DICT_TEXT_READ("ANJI-E028"),
     DEEPSEEK_NO_TEXT("ANJI-E029"),
+    EMOJI_CATALOG("ANJI-E030"),
 }
 
 class AnjiException(

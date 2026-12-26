@@ -91,4 +91,22 @@
     <string name="ime_plugin_no_text">No text (%1$s)</string>
     <string name="ime_plugin_error">DeepSeek: error (%1$s)</string>
     <string name="toast_error_code">Operation failed (%1$s)</string>
+
+    <string name="emoji_search">Search emoji</string>
+    <string name="emoji_clear">Clear search</string>
+    <string name="emoji_loading">Loading…</string>
+    <string name="emoji_no_recent">No recent emoji</string>
+    <string name="emoji_no_results">No matches</string>
+    <string-array name="emoji_categories">
+        <item>Recent</item>
+        <item>Smileys</item>
+        <item>People</item>
+        <item>Nature</item>
+        <item>Food</item>
+        <item>Travel</item>
+        <item>Activities</item>
+        <item>Objects</item>
+        <item>Symbols</item>
+        <item>Flags</item>
+    </string-array>
 </resources>

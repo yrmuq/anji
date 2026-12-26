@@ -2,7 +2,11 @@
 
 - Keep Russian and English prediction dictionaries strictly separated by active layout; never add cross-layout auto-conversion on mobile touch input.
 - Keep a single internal autocorrection mode (`Abyss`, code-only and hidden from UI and translations); never reintroduce user-facing aggressiveness presets, keyboard height pickers, or double-space period insertion.
-- Keep backspace swipe-left deletion strictly character-by-character so users can predictably select exact lengths before releasing.
+- Keep backspace swipe-left deletion strictly character-by-character so users can predictably select exact lengths before releasing. Count each complete emoji as a single step on both swipe and tap to avoid leaving fragments.
+- Tap the globe to change language and hold to open the emoji panel. Keep its bilingual search separate from the editor so search queries cannot leak into messages or change the typing layout.
+- Keep the 30 most recent distinct emoji on the first tab. Open Smileys if history is empty. Skip history writes for sensitive fields and editors that opt out of personalized learning.
+- Filter feline emoji from the grid, search and history using names and subgroups as well as known symbols so new catalog versions preserve the exclusion.
+- Offer only emoji that Android or the bundled offline font can render to avoid missing glyphs on older devices.
 - Revert an autocorrection on Backspace only when the cursor is flush against the corrected word (if a space/separator trails the word, the first Backspace removes only the separator and the second Backspace reverts the word).
 - Absorb contiguous adjacent word characters left of the cursor up to the first space when resuming typing after partial deletion so suggestions and autocorrection always see the whole word.
 - Never suggest or autocorrect to multi-word candidates containing whitespace when Space was not pressed, keep all suggestions and corrections strictly within a `-2..+2` character length window of the typed word, prioritize physically adjacent keyboard neighbors over distant higher-frequency substitutions, suppress rare/archaic dictionary entries on typos without letting capitalized-only proper nouns hijack lowercase words, and keep the gap beneath Row-3 keys resolving to letters rather than Space.

@@ -132,6 +132,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
     interface Listener {
         fun onKeyTap(spec: KeySpec, touchX: Float, touchY: Float, geometry: LayoutGeometry)
+        fun onGlobeHold()
         fun onLongPressCharacter(output: String)
         fun onBackspaceRepeat(deleteWord: Boolean)
         fun onBackspaceSwipeAvailableChars(): Int
@@ -196,6 +197,13 @@ class KeyboardCanvasView @JvmOverloads constructor(
                 backspaceRepeatCount = 0
                 backspaceRepeatRunnable.run()
             }
+            return@Runnable
+        }
+        if (key.spec.action == KeyAction.LANGUAGE_SWITCH) {
+            pressedKey = null
+            activePointerId = MotionEvent.INVALID_POINTER_ID
+            invalidate()
+            listener?.onGlobeHold()
             return@Runnable
         }
         val alts = key.spec.longPressChars
@@ -482,7 +490,13 @@ class KeyboardCanvasView @JvmOverloads constructor(
         return text.uppercase()
     }
 
+    override fun onDetachedFromWindow() {
+        cancelTimers()
+        super.onDetachedFromWindow()
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (activePointerId == MotionEvent.INVALID_POINTER_ID && event.actionMasked != MotionEvent.ACTION_DOWN) return true
         val actionIndex = event.actionIndex
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -616,7 +630,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
                 val available = listener?.onBackspaceSwipeAvailableChars() ?: 200
                 backspaceSwipe.onTouchDown(x, available)
                 handler.postDelayed(longPressRunnable, 380L)
-            } else if (key.spec.longPressChars.isNotEmpty()) {
+            } else if (key.spec.action == KeyAction.LANGUAGE_SWITCH || key.spec.longPressChars.isNotEmpty()) {
                 handler.postDelayed(longPressRunnable, 340L)
             }
         }

@@ -31,6 +31,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.yrmuq.anji.R
+import com.yrmuq.anji.core.emoji.EmojiDeletion
 import com.yrmuq.anji.core.errors.AnjiErrorCode
 import com.yrmuq.anji.core.errors.AnjiException
 import com.yrmuq.anji.core.layout.KeyAction
@@ -55,6 +56,7 @@ import com.yrmuq.anji.core.typing.SpatialBeamDecoder
 import com.yrmuq.anji.core.typing.TouchSample
 import com.yrmuq.anji.core.typing.WordReplacementMatcher
 import com.yrmuq.anji.data.AnjiPreferences
+import com.yrmuq.anji.data.AppLanguageMode
 import com.yrmuq.anji.data.AppThemeMode
 import com.yrmuq.anji.data.DictionaryRepository
 import com.yrmuq.anji.data.KeyboardSettings
@@ -103,6 +105,8 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     private var learningStateDirty = false
     private var lastPersistMs = 0L
     private var swipeBaseCursor: Int = -1
+    private var swipeOffsets = intArrayOf(0)
+    private var emojiPanel: EmojiPanel? = null
     private var isPluginBusy = false
     private var isToolbarExpanded = false
     private var ignoreSelectionResetUntilMs = 0L
@@ -171,6 +175,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     }
 
     override fun onCreateInputView(): View {
+        closeEmojiPanel()
         val screenW = resources.displayMetrics.widthPixels.coerceAtLeast(320)
         val outerMarginPx = (screenW * LayoutBuilder.OUTER_MARGIN_X_RATIO).toInt()
         val keyGapPx = (screenW * LayoutBuilder.KEY_GAP_X_RATIO).toInt()
@@ -371,6 +376,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        closeEmojiPanel()
         reloadSettings()
         isSensitiveField = isSensitiveEditor(info)
         resetComposingState(clearPreviousWord = true)
@@ -391,6 +397,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        closeEmojiPanel()
         super.onFinishInputView(finishingInput)
         cancelPendingBannerTimer()
         pendingIdleSaveWord = null
@@ -492,6 +499,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
+        closeEmojiPanel()
         super.onConfigurationChanged(newConfig)
         if (::keyboardView.isInitialized) {
             applyThemeAndLayout()
@@ -625,6 +633,63 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
     // --- KeyboardCanvasView.Listener ---
 
+    override fun onGlobeHold() {
+        val ic = currentInputConnection ?: return
+        if (emojiPanel != null) return
+        collapseToolbar()
+        hidePresetMenu()
+        cancelPendingBannerTimer()
+        commitComposingAsIs(ic)
+        pendingIdleSaveWord = null
+        lastAutoCorrection = null
+        lastPluginReplacement = null
+        val privateField = isSensitiveField ||
+            ((currentInputEditorInfo?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
+        val configuration = Configuration(resources.configuration)
+        when (settings.appLanguage) {
+            AppLanguageMode.RU -> configuration.setLocale(java.util.Locale.forLanguageTag("ru"))
+            AppLanguageMode.EN -> configuration.setLocale(java.util.Locale.ENGLISH)
+            AppLanguageMode.SYSTEM -> Unit
+        }
+        val panel = EmojiPanel(
+            createConfigurationContext(configuration), keyboardView.palette, suggestionStrip.height,
+            activePack, privateField, this, ::insertEmoji, ::closeEmojiPanel,
+        )
+        emojiPanel = panel
+        rootContainer.addView(panel, rootContainer.indexOfChild(keyboardView),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, keyboardView.height + suggestionStrip.height))
+        suggestionStrip.visibility = View.GONE
+        keyboardView.visibility = View.GONE
+    }
+
+    private fun insertEmoji(symbol: String): Boolean {
+        val ic = currentInputConnection ?: return false
+        markInternalEditWindow()
+        if (!ic.commitText(symbol, 1)) return false
+        lastPluginReplacement = null
+        lastAutoCorrection = null
+        previousWord = null
+        syncAutoShift(ic)
+        return true
+    }
+
+    private fun closeEmojiPanel() {
+        val panel = emojiPanel ?: return
+        emojiPanel = null
+        rootContainer.removeView(panel)
+        suggestionStrip.visibility = View.VISIBLE
+        keyboardView.visibility = View.VISIBLE
+        refreshSuggestionsAsync()
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK && emojiPanel != null) {
+            closeEmojiPanel()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
     override fun onKeyTap(spec: KeySpec, touchX: Float, touchY: Float, geometry: LayoutGeometry) {
         val ic = currentInputConnection ?: return
         collapseToolbar()
@@ -704,15 +769,17 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             return
         }
         if (deleteWord) {
-            val before = ic.getTextBeforeCursor(48, 0)?.toString().orEmpty()
+            val before = ic.getTextBeforeCursor(128, 0)?.toString().orEmpty()
             if (before.isEmpty()) return
+            val limit = (before.length - 48).coerceAtLeast(0)
             var idx = before.length
-            while (idx > 0 && before[idx - 1].isWhitespace()) idx--
-            while (idx > 0 && !before[idx - 1].isWhitespace()) idx--
-            val toDelete = (before.length - idx).coerceAtLeast(1)
+            while (idx > limit && before[idx - 1].isWhitespace()) idx--
+            while (idx > limit && !before[idx - 1].isWhitespace()) idx--
+            val toDelete = EmojiDeletion.offsets(before).first { it >= before.length - idx }
             ic.deleteSurroundingText(toDelete, 0)
         } else {
-            ic.deleteSurroundingText(1, 0)
+            handleBackspaceTap(ic)
+            return
         }
         syncAutoShift(ic)
         refreshSuggestionsAsync()
@@ -722,18 +789,16 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         val ic = currentInputConnection ?: return 0
         commitComposingAsIs(ic)
         val extracted = ic.getExtractedText(ExtractedTextRequest(), 0)
-        if (extracted != null && extracted.selectionStart >= 0) {
-            swipeBaseCursor = extracted.selectionStart
-            return extracted.selectionStart
-        }
-        swipeBaseCursor = -1
-        return ic.getTextBeforeCursor(120, 0)?.length ?: 0
+        swipeBaseCursor = extracted?.takeIf { it.selectionStart >= 0 }?.let { it.startOffset + it.selectionStart } ?: -1
+        val before = ic.getTextBeforeCursor(512, 0)?.toString().orEmpty()
+        swipeOffsets = EmojiDeletion.offsets(before)
+        return swipeOffsets.lastIndex
     }
 
     override fun onBackspaceSwipeSelectionChanged(charCount: Int) {
         val ic = currentInputConnection ?: return
         if (swipeBaseCursor >= 0) {
-            val start = (swipeBaseCursor - charCount).coerceAtLeast(0)
+            val start = (swipeBaseCursor - swipeOffsets[charCount]).coerceAtLeast(0)
             ic.setSelection(start, swipeBaseCursor)
         }
         // Show crisp visual counter in suggestion strip during swipe-delete
@@ -744,11 +809,11 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         val ic = currentInputConnection ?: return
         if (charCount > 0) {
             if (swipeBaseCursor >= 0) {
-                val start = (swipeBaseCursor - charCount).coerceAtLeast(0)
+                val start = (swipeBaseCursor - swipeOffsets[charCount]).coerceAtLeast(0)
                 ic.setSelection(start, swipeBaseCursor)
                 ic.commitText("", 1)
             } else {
-                ic.deleteSurroundingText(charCount, 0)
+                ic.deleteSurroundingText(swipeOffsets[charCount], 0)
             }
             lastAutoCorrection = null
             pendingIdleSaveWord = null
@@ -1025,7 +1090,12 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             if (!TextUtils.isEmpty(selected)) {
                 ic.commitText("", 1)
             } else {
-                ic.deleteSurroundingText(1, 0)
+                val before = ic.getTextBeforeCursor(128, 0)?.toString()
+                if (before.isNullOrEmpty()) {
+                    sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+                } else {
+                    ic.deleteSurroundingText(EmojiDeletion.units(before), 0)
+                }
             }
         } finally {
             ic.endBatchEdit()

@@ -37,7 +37,10 @@ Anji is a Russian and English keyboard for Android. It uses the Android input me
 
 | Input | Action |
 |---|---|
-| Tap `EN` or `RU` | Switch layout and dictionary. |
+| Tap the globe | Switch layout and dictionary. |
+| Hold the globe | Open the emoji panel. Tap a category or swipe across the grid. Tap `ABC` or `АБВ` to return. |
+| Tap the magnifying glass | Search emoji in English or Russian. Tap a result to insert it or press Enter to see all matches. |
+| Press Backspace after an emoji | Delete the whole emoji, including joined characters, flags and skin tones. |
 | Hold a letter and slide | Choose an alternate character. |
 | Tap `+ word` after a short pause | Save an unfamiliar word. |
 | Swipe left from Backspace | Select characters one by one. Release to delete. |
@@ -45,6 +48,8 @@ Anji is a Russian and English keyboard for Android. It uses the Android input me
 | Type a replacement trigger and press Space | Insert the configured text with no trailing space. Backspace immediately restores the trigger. |
 | Tap the chevron | Access settings, configured prompts, Select All and Copy. |
 | Tap the clipboard | Paste from the system clipboard. |
+
+The first emoji tab keeps your 30 most recent choices on this device. When it is empty, the panel opens on Smileys. Password fields and apps that disable personalized learning leave the list unchanged. Search text stays inside the panel.
 
 Configure replacements under **Typing → Word replacements**. A trigger must stand alone. Matching ignores case and runs before autocorrection.
 
@@ -79,3 +84,6 @@ Anji is distributed under [GPL-3.0](LICENSE). See [third-party notices](https://
 | AOSP dictionaries | [Helium314/aosp-dictionaries](https://codeberg.org/Helium314/aosp-dictionaries) | `CC-BY-4.0` | Russian and US English word lists bundled with the APK. |
 | Akko Lavenders | [LeanBitLab/LeanType-SoundPacks](https://github.com/LeanBitLab/LeanType-SoundPacks) via [monkeytypegame/monkeytype](https://github.com/monkeytypegame/monkeytype) | `GPL-3.0` | Ten keypress recordings. |
 | Sound playback | [LeanBitLab/LeanType](https://github.com/LeanBitLab/LeanType) | `GPL-3.0` | Adapted variation of sample, pitch, volume and stereo position. |
+| JEmoji | [felldo/JEmoji](https://github.com/felldo/JEmoji) | `Apache-2.0` | Emoji catalog and Russian and English search data. |
+| AndroidX Emoji2 | [androidx/androidx](https://github.com/androidx/androidx) | `Apache-2.0` | Offline emoji rendering in the keyboard. |
+| Noto Color Emoji | [googlefonts/noto-emoji](https://github.com/googlefonts/noto-emoji) | `OFL-1.1` | Bundled font for emoji missing from Android. |
