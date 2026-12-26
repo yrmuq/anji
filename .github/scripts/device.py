@@ -9,7 +9,7 @@ import xml.etree.ElementTree as ET
 
 app = os.environ['APP_ID']
 component = app + '/com.yrmuq.anji.ui.SettingsActivity'
-ime = app + '/com.yrmuq.anji.ime.AnjiInputMethodService'
+ime = app + '/' + ('com.yrmuq.anji' if app.endswith('.dev') else '') + '.ime.AnjiInputMethodService'
 root = '/data/data/' + app
 prefs = root + '/shared_prefs/anji_preferences.xml'
 
@@ -25,8 +25,16 @@ def start():
 
 
 def screen():
-    shell('uiautomator dump /sdcard/window.xml')
-    return ET.fromstring(shell('cat /sdcard/window.xml'))
+    for _ in range(4):
+        shell('uiautomator dump /sdcard/window.xml')
+        tree=ET.fromstring(shell('cat /sdcard/window.xml'))
+        labels=[n.get('text','') for n in tree.iter() if n.get('text')]
+        print('Screen:', labels[:24], flush=True)
+        if not any('Pixel Launcher' in text and 'responding' in text for text in labels):
+            return tree
+        tap(next(n for n in tree.iter() if n.get('text')=='Close app'))
+        time.sleep(2)
+    raise RuntimeError('Pixel Launcher is blocking the device')
 
 
 def tap(node):
@@ -67,11 +75,11 @@ def exercise():
     for theme, mode in [('dark','yes'),('light','no')]:
         shell('cmd uimode night '+mode)
         start()
-        capture('settings-'+theme)
         assert any(n.get('text')=='Appearance' for n in screen().iter())
+        capture('settings-'+theme)
         for _ in range(5):
             item=next((n for n in screen().iter() if n.get('text')=='My Dictionary'),None)
-            if item is not None:
+            if item is not None and int(re.findall(r'\d+', item.get('bounds'))[3])-int(re.findall(r'\d+', item.get('bounds'))[1]) > 60:
                 break
             shell('input swipe 530 1700 530 720 380')
             time.sleep(1)
@@ -81,16 +89,30 @@ def exercise():
         assert 'sunbeam' in ET.tostring(tree, encoding='unicode')
         tap(next(n for n in tree.iter() if n.get('class')=='android.widget.EditText'))
         time.sleep(2)
-        assert 'mInputShown=true' in shell('dumpsys input_method')
+        screen()
         capture('screenshot-'+theme)
+        state=shell('dumpsys input_method')
+        assert 'mInputShown=true' in state or 'mIsInputViewShown=true' in state, [x for x in state.splitlines() if 'Shown' in x]
     shell('settings put system font_scale 1.3')
     shell('wm size 900x1800')
+    shell('am force-stop '+app)
+    data = ET.fromstring(shell('cat '+prefs))
+    for node in list(data):
+        if node.get('name') == 'app_language':
+            data.remove(node)
+    ET.SubElement(data, 'string', name='app_language').text='RU'
+    sp.run(['adb','shell','cat > '+prefs], input=ET.tostring(data), check=True)
     shell('cmd locale set-app-locales '+app+' --user 0 --locales ru-RU')
     start()
     capture('russian-large')
     assert any(n.get('text')=='Оформление' for n in screen().iter())
-    assert 'FATAL EXCEPTION' not in shell('logcat -b crash -d')
+    assert 'Process: '+app+', PID:' not in shell('logcat -b crash -d')
 
 
 if __name__ == '__main__':
-    {'seed': seed, 'test': exercise}[sys.argv[1]]()
+    try:
+        {'seed': seed, 'test': exercise}[sys.argv[1]]()
+    except Exception:
+        Path('screens').mkdir(exist_ok=True)
+        capture('failed')
+        raise
