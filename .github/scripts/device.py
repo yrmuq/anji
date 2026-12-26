@@ -14,8 +14,21 @@ root = '/data/data/' + app
 prefs = root + '/shared_prefs/anji_preferences.xml'
 
 
+def device(*args):
+    for attempt in range(3):
+        result=sp.run(['adb',*args],capture_output=True,timeout=45)
+        if not result.returncode:
+            return result.stdout
+        print(result.stderr.decode(),flush=True)
+        if attempt==2 or b'offline' not in result.stderr:
+            result.check_returncode()
+        sp.run(['adb','reconnect','offline'],timeout=10)
+        sp.run(['adb','wait-for-device'],check=True,timeout=45)
+        time.sleep(2)
+
+
 def shell(command):
-    return sp.check_output(['adb', 'shell', command], text=True, timeout=40).strip()
+    return device('shell',command).decode().strip()
 
 
 def start():
@@ -32,6 +45,9 @@ def screen():
         print('Screen:', labels[:24], flush=True)
         if not any('Pixel Launcher' in text and 'responding' in text for text in labels):
             return tree
+        shell('ime enable '+ime)
+        shell('ime set '+ime)
+        time.sleep(2)
         tap(next(n for n in tree.iter() if n.get('text')=='Close app'))
         time.sleep(2)
     raise RuntimeError('Pixel Launcher is blocking the device')
@@ -44,8 +60,9 @@ def tap(node):
 
 
 def capture(name):
-    with open('screens/'+name+'.png', 'wb') as out:
-        sp.run(['adb','exec-out','screencap','-p'], stdout=out, check=True)
+    image=device('exec-out','screencap','-p')
+    assert image.startswith(b'\x89PNG')
+    Path('screens/'+name+'.png').write_bytes(image)
 
 
 def seed():
@@ -69,9 +86,7 @@ def exercise():
     assert 'sunbeam' in shell('cat '+root+'/files/personal_dictionary.json')
     Path('screens').mkdir(exist_ok=True)
     shell('ime enable '+ime)
-    shell('ime set '+ime)
     shell('settings put secure show_ime_with_hard_keyboard 1')
-    assert shell('settings get secure default_input_method') == ime
     for theme, mode in [('dark','yes'),('light','no')]:
         shell('cmd uimode night '+mode)
         start()
@@ -87,14 +102,20 @@ def exercise():
         tap(item)
         tree=screen()
         assert 'sunbeam' in ET.tostring(tree, encoding='unicode')
+        shell('ime enable '+ime)
+        shell('ime set '+ime)
+        time.sleep(2)
         tap(next(n for n in tree.iter() if n.get('class')=='android.widget.EditText'))
         time.sleep(2)
-        screen()
+        state=shell("dumpsys input_method | grep -E 'mCurId=|mInputShown=|mIsInputViewShown=|mSelectedMethodId=' || true")
+        print('Input method:',state,flush=True)
+        assert shell('settings get secure default_input_method') == ime
+        assert 'mInputShown=true' in state or 'mIsInputViewShown=true' in state
         capture('screenshot-'+theme)
-        state=shell('dumpsys input_method')
-        assert 'mInputShown=true' in state or 'mIsInputViewShown=true' in state, [x for x in state.splitlines() if 'Shown' in x]
+        shell('input keyevent BACK')
     shell('settings put system font_scale 1.3')
     shell('wm size 900x1800')
+    time.sleep(2)
     shell('am force-stop '+app)
     data = ET.fromstring(shell('cat '+prefs))
     for node in list(data):
