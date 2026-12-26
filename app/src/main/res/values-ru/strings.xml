@@ -60,9 +60,9 @@
     <string name="dialog_delete_preset_confirm">Удалить пресет «%1$s»?</string>
 
     <string name="section_about">О программе</string>
-    <string name="label_about_repository">Репозиторий: </string>
+    <string name="label_about_repository">Репозиторий:</string>
     <string name="label_about_github">GitHub</string>
-    <string name="label_about_license_prefix">Лицензия: </string>
+    <string name="label_about_license_prefix">Лицензия:</string>
     <string name="label_about_license_value">GPL-3.0</string>
 
     <string name="label_material_you">Material You</string>

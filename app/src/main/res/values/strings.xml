@@ -60,9 +60,9 @@
     <string name="dialog_delete_preset_confirm">Delete preset “%1$s”?</string>
 
     <string name="section_about">About</string>
-    <string name="label_about_repository">Repository: </string>
+    <string name="label_about_repository">Repository:</string>
     <string name="label_about_github">GitHub</string>
-    <string name="label_about_license_prefix">License: </string>
+    <string name="label_about_license_prefix">License:</string>
     <string name="label_about_license_value">GPL-3.0</string>
 
     <string name="label_material_you">Material You</string>

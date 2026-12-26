@@ -30,6 +30,7 @@ import android.view.animation.PathInterpolator
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -897,12 +898,38 @@ class SettingsActivity : AppCompatActivity() {
         )
     }
 
-    // --- Section: About ---
+    // --- Section: About (1/3 logo left, 2/3 text right) ---
 
     private fun buildAboutCard(): View = AnjiUiComponents.makeCard(this, palette, getString(R.string.section_about)) { box ->
-        val repoPrefix = getString(R.string.label_about_repository)
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+
+        val logoView = ImageView(this).apply {
+            setImageResource(R.drawable.ic_anji_about_logo)
+            contentDescription = getString(R.string.app_name)
+            adjustViewBounds = true
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(14)
+            }
+        }
+        row.addView(logoView)
+
+        val textCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f)
+        }
+
+        val repoPrefix = getString(R.string.label_about_repository).trimEnd()
         val githubWord = getString(R.string.label_about_github)
-        val repoSpan = SpannableStringBuilder(repoPrefix).apply {
+        val repoSpan = SpannableStringBuilder("$repoPrefix ").apply {
             val start = length
             append(githubWord)
             setSpan(
@@ -924,18 +951,18 @@ class SettingsActivity : AppCompatActivity() {
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
             )
         }
-        box.addView(TextView(this).apply {
+        textCol.addView(TextView(this).apply {
             text = repoSpan
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
             setTextColor(palette.muted)
             highlightColor = Color.TRANSPARENT
             movementMethod = LinkMovementMethod.getInstance()
-            setPadding(0, dp(2), 0, dp(6))
+            setPadding(0, dp(2), 0, dp(8))
         })
 
-        val licensePrefix = getString(R.string.label_about_license_prefix)
+        val licensePrefix = getString(R.string.label_about_license_prefix).trimEnd()
         val licenseValue = getString(R.string.label_about_license_value)
-        val licenseSpan = SpannableStringBuilder(licensePrefix).apply {
+        val licenseSpan = SpannableStringBuilder("$licensePrefix ").apply {
             val start = length
             append(licenseValue)
             setSpan(
@@ -945,12 +972,15 @@ class SettingsActivity : AppCompatActivity() {
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
             )
         }
-        box.addView(TextView(this).apply {
+        textCol.addView(TextView(this).apply {
             text = licenseSpan
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
             setTextColor(palette.muted)
             setPadding(0, dp(2), 0, dp(2))
         })
+
+        row.addView(textCol)
+        box.addView(row)
     }
 
     // --- Dedicated Screen: Prompt Presets (Add button on top, list below) ---
