@@ -198,7 +198,7 @@ class AnjiPreferences(context: Context) {
                 tmp.delete()
             }
         } catch (e: Exception) {
-            throw AnjiException(AnjiErrorCode.PERSONAL_DICT_STORAGE, "Failed to save personal dictionary", e)
+            throw AnjiException(AnjiErrorCode.PERSONAL_DICT_SAVE, "Failed to save personal dictionary", e)
         }
     }
 
@@ -208,6 +208,8 @@ class AnjiPreferences(context: Context) {
         if (!file.exists()) return profile
         try {
             profile.importJson(file.readText(Charsets.UTF_8))
+        } catch (e: AnjiException) {
+            throw e
         } catch (e: Exception) {
             throw AnjiException(AnjiErrorCode.ADAPTIVE_TOUCH_STORAGE, "Failed to load adaptive touch profile", e)
         }
@@ -223,7 +225,7 @@ class AnjiPreferences(context: Context) {
                 tmp.delete()
             }
         } catch (e: Exception) {
-            throw AnjiException(AnjiErrorCode.ADAPTIVE_TOUCH_STORAGE, "Failed to save adaptive touch profile", e)
+            throw AnjiException(AnjiErrorCode.ADAPTIVE_TOUCH_SAVE, "Failed to save adaptive touch profile", e)
         }
     }
 

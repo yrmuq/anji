@@ -191,12 +191,12 @@ class DeepSeekPlugin(
             }
             val choices = root.optJSONArray("choices")
             if (choices == null || choices.length() == 0) {
-                throw AnjiException(AnjiErrorCode.DEEPSEEK_RESPONSE, "Server returned no choices")
+                throw AnjiException(AnjiErrorCode.DEEPSEEK_NO_CHOICES, "Server returned no choices")
             }
             val first = choices.optJSONObject(0)
             val content = first?.optJSONObject("message")?.optString("content", "")?.trim().orEmpty()
             if (content.isEmpty()) {
-                throw AnjiException(AnjiErrorCode.DEEPSEEK_RESPONSE, "Server returned empty completion text")
+                throw AnjiException(AnjiErrorCode.DEEPSEEK_EMPTY, "Server returned empty completion text")
             }
             return content
         }

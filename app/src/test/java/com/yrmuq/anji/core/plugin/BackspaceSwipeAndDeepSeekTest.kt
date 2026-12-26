@@ -133,4 +133,16 @@ class BackspaceSwipeAndDeepSeekTest {
         assertEquals("https://my-proxy.example/v1/chat/completions", customUrl)
         assertEquals("deepseek-chat", customModel)
     }
+
+    @Test
+    fun distinguishesInvalidResponses() {
+        for ((body, code) in listOf(
+            "invalid" to AnjiErrorCode.DEEPSEEK_RESPONSE,
+            "{}" to AnjiErrorCode.DEEPSEEK_NO_CHOICES,
+            """{"choices":[{}]}""" to AnjiErrorCode.DEEPSEEK_EMPTY,
+        )) {
+            val failure = runCatching { DeepSeekPlugin.parseCompletionText(body) }.exceptionOrNull()
+            assertEquals(code, (failure as AnjiException).errorCode)
+        }
+    }
 }

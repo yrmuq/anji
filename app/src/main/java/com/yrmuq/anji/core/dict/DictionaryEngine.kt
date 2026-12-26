@@ -63,7 +63,7 @@ class AospBinaryDict private constructor(
             val bytes = try {
                 file.readBytes()
             } catch (e: Exception) {
-                throw AnjiException(AnjiErrorCode.DICT_BINARY_PARSE, "Cannot read dictionary file ${file.name}", e)
+                throw AnjiException(AnjiErrorCode.DICT_BINARY_FILE, "Cannot read dictionary file ${file.name}", e)
             }
             return fromBytes(bytes, sourceName = file.name, fallbackLocale = fallbackLocale)
         }
@@ -72,7 +72,7 @@ class AospBinaryDict private constructor(
             val bytes = try {
                 input.readBytes()
             } catch (e: Exception) {
-                throw AnjiException(AnjiErrorCode.DICT_BINARY_PARSE, "Cannot read dictionary stream $sourceName", e)
+                throw AnjiException(AnjiErrorCode.DICT_BINARY_STREAM, "Cannot read dictionary stream $sourceName", e)
             }
             return fromBytes(bytes, sourceName = sourceName, fallbackLocale = fallbackLocale)
         }
@@ -86,7 +86,7 @@ class AospBinaryDict private constructor(
                 read += n
             }
             if (read < 12) {
-                throw AnjiException(AnjiErrorCode.DICT_BINARY_PARSE, "Dictionary header is too small ($read bytes)")
+                throw AnjiException(AnjiErrorCode.DICT_TRUNCATED, "Dictionary header is too small ($read bytes)")
             }
             val magic = readIntBE(prefix, 0)
             if (magic != MAGIC) {
@@ -98,7 +98,7 @@ class AospBinaryDict private constructor(
             val version = readUShortBE(prefix, 4)
             val headerSize = readIntBE(prefix, 8)
             if (headerSize < 12 || headerSize > 65_536) {
-                throw AnjiException(AnjiErrorCode.DICT_BINARY_PARSE, "Invalid .dict header size: $headerSize")
+                throw AnjiException(AnjiErrorCode.DICT_HEADER_SIZE, "Invalid .dict header size: $headerSize")
             }
             val headerBytes = ByteArray(headerSize)
             System.arraycopy(prefix, 0, headerBytes, 0, 12)
@@ -124,7 +124,7 @@ class AospBinaryDict private constructor(
 
         fun fromBytes(bytes: ByteArray, sourceName: String = "", fallbackLocale: String = ""): AospBinaryDict {
             if (bytes.size < 16) {
-                throw AnjiException(AnjiErrorCode.DICT_BINARY_PARSE, "Dictionary file is too small (${bytes.size} bytes)")
+                throw AnjiException(AnjiErrorCode.DICT_TRUNCATED, "Dictionary file is too small (${bytes.size} bytes)")
             }
             val magic = readIntBE(bytes, 0)
             if (magic != MAGIC) {
@@ -136,14 +136,14 @@ class AospBinaryDict private constructor(
             val version = readUShortBE(bytes, 4)
             if (version !in setOf(2, 201, 202)) {
                 throw AnjiException(
-                    AnjiErrorCode.DICT_BINARY_PARSE,
+                    AnjiErrorCode.DICT_VERSION,
                     "Unsupported .dict format version: $version",
                 )
             }
             val headerSize = readIntBE(bytes, 8)
             if (headerSize < 12 || headerSize >= bytes.size) {
                 throw AnjiException(
-                    AnjiErrorCode.DICT_BINARY_PARSE,
+                    AnjiErrorCode.DICT_HEADER_SIZE,
                     "Invalid .dict header size: $headerSize",
                 )
             }
@@ -541,7 +541,7 @@ class TextWordlistDict private constructor(
                     }
                 }
             } catch (e: Exception) {
-                throw AnjiException(AnjiErrorCode.DICT_TEXT_PARSE, "Failed to read wordlist $sourceName", e)
+                throw AnjiException(AnjiErrorCode.DICT_TEXT_READ, "Failed to read wordlist $sourceName", e)
             }
 
             if (wordFreqs.isEmpty()) {

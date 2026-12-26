@@ -229,11 +229,11 @@ class AdaptiveTouchProfile {
         val root = try {
             JSONObject(jsonText)
         } catch (e: Exception) {
-            throw AnjiException(AnjiErrorCode.ADAPTIVE_TOUCH_STORAGE, "Invalid adaptive touch profile JSON", e)
+            throw AnjiException(AnjiErrorCode.ADAPTIVE_TOUCH_JSON, "Invalid adaptive touch profile JSON", e)
         }
         val ver = root.optInt("schemaVersion", -1)
         if (ver < 1 || ver > SCHEMA_VERSION) {
-            throw AnjiException(AnjiErrorCode.ADAPTIVE_TOUCH_STORAGE, "Unsupported touch profile schema $ver")
+            throw AnjiException(AnjiErrorCode.ADAPTIVE_TOUCH_SCHEMA, "Unsupported touch profile schema $ver")
         }
         val newGlobal = HashMap<String, KeyOffset>()
         val newKeys = HashMap<String, HashMap<Char, KeyOffset>>()

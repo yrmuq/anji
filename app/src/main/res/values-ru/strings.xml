@@ -44,7 +44,6 @@
     <string name="hint_new_word">Слово</string>
     <string name="toast_backup_exported">Словарь сохранён</string>
     <string name="toast_backup_imported">Словарь загружен</string>
-    <string name="toast_backup_error">Не удалось</string>
 
     <string name="dict_updated_on">Обновлён %1$s</string>
     <string name="dict_updated_unknown">Встроен</string>
@@ -89,8 +88,7 @@
     <string name="ime_word_saved">Сохранено: %1$s</string>
     <string name="ime_word_removed">Удалено: %1$s</string>
     <string name="ime_swipe_delete_count">Удалить: %1$d симв.</string>
-    <string name="ime_plugin_no_text">Нет текста</string>
+    <string name="ime_plugin_no_text">Нет текста (%1$s)</string>
     <string name="ime_plugin_error">DeepSeek: ошибка (%1$s)</string>
-    <string name="ime_plugin_generic_error">DeepSeek: ошибка</string>
     <string name="toast_error_code">Ошибка (%1$s)</string>
 </resources>

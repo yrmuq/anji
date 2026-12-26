@@ -185,7 +185,7 @@ class PersonalDictionary {
         val version = parsed.optInt("schemaVersion", -1)
         if (version < 1 || version > SCHEMA_VERSION) {
             throw AnjiException(
-                AnjiErrorCode.PERSONAL_DICT_BACKUP,
+                AnjiErrorCode.PERSONAL_DICT_SCHEMA,
                 "Unsupported personal dictionary schemaVersion=$version",
             )
         }

@@ -47,6 +47,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import com.yrmuq.anji.R
+import com.yrmuq.anji.core.errors.AnjiErrorCode
 import com.yrmuq.anji.core.errors.AnjiException
 import com.yrmuq.anji.core.layout.KeyAction
 import com.yrmuq.anji.core.personal.PersonalDictionary
@@ -157,12 +158,13 @@ class SettingsActivity : AppCompatActivity() {
                 try {
                     val json = personalDict.exportJson()
                     contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                        ?: throw IllegalStateException("Output unavailable")
                     withContext(Dispatchers.Main) {
                         Toast.makeText(this@SettingsActivity, R.string.toast_backup_exported, Toast.LENGTH_SHORT).show()
                     }
                 } catch (_: Exception) {
                     withContext(Dispatchers.Main) {
-                        Toast.makeText(this@SettingsActivity, R.string.toast_backup_error, Toast.LENGTH_LONG).show()
+                        Toast.makeText(this@SettingsActivity, getString(R.string.toast_error_code, AnjiErrorCode.BACKUP_EXPORT.code), Toast.LENGTH_LONG).show()
                     }
                 }
             }
@@ -191,7 +193,7 @@ class SettingsActivity : AppCompatActivity() {
                     }
                 } catch (_: Exception) {
                     withContext(Dispatchers.Main) {
-                        Toast.makeText(this@SettingsActivity, R.string.toast_backup_error, Toast.LENGTH_LONG).show()
+                        Toast.makeText(this@SettingsActivity, getString(R.string.toast_error_code, AnjiErrorCode.BACKUP_IMPORT.code), Toast.LENGTH_LONG).show()
                     }
                 }
             }
@@ -678,8 +680,12 @@ class SettingsActivity : AppCompatActivity() {
             },
             onConfirm = {
                 val empty = AdaptiveTouchProfile()
-                runCatching { preferences.saveAdaptiveTouchProfile(empty) }
-                Toast.makeText(this@SettingsActivity, R.string.toast_touch_reset, Toast.LENGTH_SHORT).show()
+                try {
+                    preferences.saveAdaptiveTouchProfile(empty)
+                    Toast.makeText(this@SettingsActivity, R.string.toast_touch_reset, Toast.LENGTH_SHORT).show()
+                } catch (e: AnjiException) {
+                    Toast.makeText(this@SettingsActivity, getString(R.string.toast_error_code, e.errorCode.code), Toast.LENGTH_LONG).show()
+                }
             },
         )
     }

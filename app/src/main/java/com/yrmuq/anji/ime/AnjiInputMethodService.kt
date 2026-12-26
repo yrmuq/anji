@@ -31,6 +31,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.yrmuq.anji.R
+import com.yrmuq.anji.core.errors.AnjiErrorCode
 import com.yrmuq.anji.core.errors.AnjiException
 import com.yrmuq.anji.core.layout.KeyAction
 import com.yrmuq.anji.core.layout.KeySpec
@@ -1426,7 +1427,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
         val target = deepSeekPlugin.selectTextTarget(selected, fullText)
         if (target == null) {
-            Toast.makeText(this, R.string.ime_plugin_no_text, Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.ime_plugin_no_text, AnjiErrorCode.DEEPSEEK_NO_TEXT.code), Toast.LENGTH_SHORT).show()
             return
         }
 
@@ -1470,7 +1471,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                     Toast.LENGTH_LONG,
                 ).show()
             } catch (_: Exception) {
-                Toast.makeText(this@AnjiInputMethodService, R.string.ime_plugin_generic_error, Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@AnjiInputMethodService, getString(R.string.ime_plugin_error, AnjiErrorCode.DEEPSEEK_UNEXPECTED.code), Toast.LENGTH_SHORT).show()
             } finally {
                 isPluginBusy = false
                 renderSuggestionBar()
