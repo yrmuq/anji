@@ -4,6 +4,7 @@
 - Keep a single internal autocorrection mode (`Abyss`, code-only and hidden from UI and translations); never reintroduce user-facing aggressiveness presets, keyboard height pickers, or double-space period insertion.
 - Keep backspace swipe-left deletion strictly character-by-character so users can predictably select exact lengths before releasing. Count each complete emoji as a single step on both swipe and tap to avoid leaving fragments.
 - Tap the globe to change language and hold to open the emoji panel. Keep its bilingual search separate from the editor so search queries cannot leak into messages or change the typing layout.
+- Slide emoji pages and the selected tab highlight together during swipes and tab taps. Let users drag back to cancel without inserting an emoji. Vertical scrolling stays within the current category.
 - Keep the 30 most recent distinct emoji on the first tab. Open Smileys if history is empty. Skip history writes for sensitive fields and editors that opt out of personalized learning.
 - Filter feline emoji from the grid, search and history using names and subgroups as well as known symbols so new catalog versions preserve the exclusion.
 - Offer only emoji that Android or the bundled offline font can render to avoid missing glyphs on older devices.

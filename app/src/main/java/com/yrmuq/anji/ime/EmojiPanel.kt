@@ -1,21 +1,23 @@
 package com.yrmuq.anji.ime
 
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
+import android.widget.FrameLayout
 import android.widget.GridView
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.emoji2.bundled.BundledEmojiCompatConfig
 import androidx.emoji2.text.EmojiCompat
+import androidx.recyclerview.widget.RecyclerView
 import com.yrmuq.anji.R
 import com.yrmuq.anji.core.emoji.EmojiCatalog
 import com.yrmuq.anji.core.emoji.EmojiEntry
@@ -31,7 +33,7 @@ import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.abs
+import kotlin.math.roundToInt
 
 internal class EmojiPanel(
     context: Context,
@@ -57,36 +59,37 @@ internal class EmojiPanel(
     private val labels = resources.getStringArray(R.array.emoji_categories)
     private val icons = listOf("🕘", "😀", "👋", "🌿", "🍕", "✈️", "⚽", "💡", "❤️", "🚩")
     private val bar = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
-    private val message = cell("", 13f)
-    private val grid = SwipeGrid(context) { direction ->
-        if (query.isEmpty()) showCategory((category + direction).coerceIn(0, icons.lastIndex))
+    private val pager = EmojiPager(context)
+    private val tabs = CategoryTabs()
+    private val tabScroll = HorizontalScrollView(context).apply {
+        isHorizontalScrollBarEnabled = false
+        addView(tabs, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
     }
+
+    private val results = EmojiGrid()
     private val keyboard = KeyboardCanvasView(context).also {
         it.palette = colors
         it.listener = SearchKeys()
         it.enterKeyIcon = EnterKeyIcon.SEARCH
     }
     private var language = originalLanguage
-    private var category = 0
+    private val category get() = pager.currentItem
+    private var recentChanged = false
     private var loadFailed = false
     private var entries = emptyList<EmojiEntry>()
     private var recent = emptyList<String>()
-    private var shown = emptyList<EmojiEntry>()
+    private var bySymbol = emptyMap<String, EmojiEntry>()
     private var query = ""
     private val searching get() = keyboard.visibility == VISIBLE
 
-    private val cells = object : BaseAdapter() {
-        override fun getCount() = shown.size
-        override fun getItem(position: Int) = shown[position]
-        override fun getItemId(position: Int) = position.toLong()
-        override fun getView(position: Int, recycled: View?, parent: ViewGroup): View {
-            val item = getItem(position)
-            return ((recycled as? TextView) ?: cell("", 24f).apply {
-                layoutParams = android.widget.AbsListView.LayoutParams(LayoutParams.MATCH_PARENT, dp(44))
-            }).apply {
-                text = render(item.symbol)
-                contentDescription = description(item)
-            }
+    private val pages = object : RecyclerView.Adapter<EmojiGrid>() {
+        override fun getItemCount() = icons.size
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) = EmojiGrid()
+
+        override fun onBindViewHolder(holder: EmojiGrid, position: Int) {
+            val items = if (position == 0) recent.mapNotNull(bySymbol::get)
+                else entries.filter { it.category == position }
+            holder.show(items, if (entries.isEmpty()) R.string.emoji_loading else R.string.emoji_no_recent)
         }
     }
 
@@ -94,20 +97,63 @@ internal class EmojiPanel(
         orientation = VERTICAL
         setBackgroundColor(colors.background)
         addView(bar, LayoutParams(LayoutParams.MATCH_PARENT, barHeight))
-        grid.apply {
-            numColumns = GridView.AUTO_FIT
-            columnWidth = dp(42)
-            stretchMode = GridView.STRETCH_COLUMN_WIDTH
-            adapter = cells
-            setOnItemClickListener { _, _, position, _ ->
-                listener.onKeyFeedback(KeyAction.CHARACTER, 0.5f)
-                choose(shown[position])
-            }
+        pager.adapter = pages
+        pager.onProgress = { position ->
+            tabs.moveTo(position)
+            tabs.select(position.roundToInt())
         }
-        addView(grid, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
-        addView(message, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        pager.onSettled = {
+            // Keep the grid stable while picking several recent emoji in a row.
+            if (category != 0 && recentChanged) pager.post { refreshRecent() }
+        }
+        addView(pager, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        addView(results.itemView, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         addView(keyboard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         showCategory(0)
+    }
+
+    private inner class EmojiGrid : RecyclerView.ViewHolder(FrameLayout(context)) {
+        private var items = emptyList<EmojiEntry>()
+        private val message = cell("", 13f)
+        private val grid = GridView(context)
+        private val cells = object : BaseAdapter() {
+            override fun getCount() = items.size
+            override fun getItem(position: Int) = items[position]
+            override fun getItemId(position: Int) = position.toLong()
+            override fun getView(position: Int, recycled: View?, parent: ViewGroup): View {
+                val item = getItem(position)
+                return ((recycled as? TextView) ?: cell("", 24f).apply {
+                    layoutParams = android.widget.AbsListView.LayoutParams(LayoutParams.MATCH_PARENT, dp(44))
+                }).apply {
+                    text = render(item.symbol)
+                    contentDescription = description(item)
+                }
+            }
+        }
+
+        init {
+            val frame = itemView as FrameLayout
+            frame.layoutParams = ViewGroup.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+            frame.addView(grid)
+            frame.addView(message)
+            grid.numColumns = GridView.AUTO_FIT
+            grid.columnWidth = dp(42)
+            grid.stretchMode = GridView.STRETCH_COLUMN_WIDTH
+            grid.setOnItemClickListener { _, _, position, _ ->
+                listener.onKeyFeedback(KeyAction.CHARACTER, 0.5f)
+                choose(items[position])
+            }
+        }
+
+        fun show(entries: List<EmojiEntry>, empty: Int) {
+            items = entries
+            message.text = if (loadFailed) {
+                context.getString(R.string.toast_error_code, AnjiErrorCode.EMOJI_CATALOG.code)
+            } else context.getString(empty)
+            grid.visibility = if (items.isEmpty()) GONE else VISIBLE
+            message.visibility = if (items.isEmpty()) VISIBLE else GONE
+            grid.adapter = cells
+        }
     }
 
     override fun onAttachedToWindow() {
@@ -145,8 +191,9 @@ internal class EmojiPanel(
                 runCatching { supportedEntries(compat) }.getOrDefault(emptyList())
             }
             loadFailed = entries.isEmpty()
-            val allowed = entries.mapTo(HashSet()) { it.symbol }
-            recent = store.getString("recent", "").orEmpty().split(' ').filter { it in allowed }.distinct().take(30)
+            bySymbol = entries.associateBy { it.symbol }
+            recent = store.getString("recent", "").orEmpty().split(' ').filter { it in bySymbol }.distinct().take(30)
+            pages.notifyDataSetChanged()
             when {
                 searching -> updateSearch()
                 query.isNotBlank() -> expandResults()
@@ -192,43 +239,62 @@ internal class EmojiPanel(
         return row
     }
 
+    private inner class CategoryTabs : LinearLayout(context) {
+        private val highlight = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = colors.keyPressed }
+        private val radius = dp(12).toFloat()
+        private val tabWidth = dp(40)
+        private var offset = 0f
+
+        init {
+            setWillNotDraw(false)
+            icons.forEachIndexed { index, icon ->
+                addView(button(render(icon), labels[index]) { pager.setCurrentItem(index, true) })
+            }
+        }
+
+        fun select(index: Int) {
+            for (i in 0 until childCount) getChildAt(i).isSelected = i == index
+        }
+
+        fun moveTo(position: Float) {
+            offset = (if (layoutDirection == LAYOUT_DIRECTION_RTL) icons.lastIndex - position else position) * tabWidth
+            invalidate()
+            val scroll = parent as? HorizontalScrollView ?: return
+            if (scroll.width < tabWidth) return
+            val left = offset.roundToInt()
+            val right = left + tabWidth
+            when {
+                left < scroll.scrollX -> scroll.scrollTo(left, 0)
+                right > scroll.scrollX + scroll.width -> scroll.scrollTo(right - scroll.width, 0)
+            }
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            canvas.drawRoundRect(offset, 0f, offset + tabWidth, height.toFloat(), radius, radius, highlight)
+        }
+    }
+
     private fun showCategory(index: Int) {
-        category = index
         query = ""
         keyboard.visibility = GONE
+        results.itemView.visibility = GONE
+        pager.visibility = VISIBLE
+        pager.setCurrentItem(index, false)
         bar.removeAllViews()
         bar.addView(button(if (originalLanguage.code == "ru") "АБВ" else "ABC", context.getString(R.string.cd_back), 14f, close))
         bar.addView(button(render("🔎"), context.getString(R.string.emoji_search)) { beginSearch() })
-        val tabs = scrollRow()
-        icons.forEachIndexed { i, icon ->
-            val tab = button(render(icon), labels[i]) { showCategory(i) }
-            if (i == index) {
-                tab.isSelected = true
-                tab.background = GradientDrawable().apply {
-                    cornerRadius = dp(12).toFloat()
-                    setColor(this@EmojiPanel.colors.keyPressed)
-                }
-                tab.post { tab.requestRectangleOnScreen(android.graphics.Rect(0, 0, tab.width, tab.height), true) }
-            }
-            tabs.addView(tab)
-        }
+        bar.addView(tabScroll, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+        tabs.select(index)
+        tabs.moveTo(index.toFloat())
         bar.addView(button("⌫", context.getString(R.string.btn_delete), 21f) {
             listener.onBackspaceRepeat(false)
         })
-        val items = if (index == 0) recent.mapNotNull(entries.associateBy { it.symbol }::get)
-            else entries.filter { it.category == index }
-        showGrid(items, if (entries.isEmpty()) R.string.emoji_loading else R.string.emoji_no_recent)
     }
 
-    private fun showGrid(items: List<EmojiEntry>, empty: Int) {
-        shown = items
-        cells.notifyDataSetChanged()
-        grid.setSelection(0)
-        grid.visibility = if (items.isEmpty()) GONE else VISIBLE
-        message.visibility = if (items.isEmpty()) VISIBLE else GONE
-        if (loadFailed) {
-            message.text = context.getString(R.string.toast_error_code, AnjiErrorCode.EMOJI_CATALOG.code)
-        } else message.setText(empty)
+    private fun refreshRecent() {
+        recentChanged = false
+        pages.notifyItemChanged(0)
     }
 
     private fun choose(entry: EmojiEntry) {
@@ -236,13 +302,14 @@ internal class EmojiPanel(
         if (!privateField) {
             recent = EmojiCatalog.record(recent, entry.symbol, privateField)
             store.edit().putString("recent", recent.joinToString(" ")).apply()
+            if (category != 0 || searching || query.isNotEmpty()) refreshRecent() else recentChanged = true
         }
         if (searching || query.isNotEmpty()) showCategory(if (recent.isEmpty()) category else 0)
     }
 
     private fun beginSearch() {
-        grid.visibility = GONE
-        message.visibility = GONE
+        pager.visibility = GONE
+        results.itemView.visibility = GONE
         keyboard.visibility = VISIBLE
         keyboard.spaceLanguageLabel = language.displayName
         keyboard.setRows(language.letterRows)
@@ -278,7 +345,8 @@ internal class EmojiPanel(
         bar.addView(button("‹", context.getString(R.string.cd_back), 28f) { beginSearch() })
         bar.addView(cell(query, 15f).apply { setOnClickListener { beginSearch() } }, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         bar.addView(button("×", context.getString(R.string.emoji_clear), 22f) { showCategory(category) })
-        showGrid(EmojiCatalog.search(entries, query), R.string.emoji_no_results)
+        results.itemView.visibility = VISIBLE
+        results.show(EmojiCatalog.search(entries, query), R.string.emoji_no_results)
     }
 
     // Search keys never use the host editor's input connection.
@@ -314,27 +382,5 @@ internal class EmojiPanel(
             updateSearch()
         }
         override fun onKeyFeedback(action: KeyAction, keyXRatio: Float) = listener.onKeyFeedback(action, keyXRatio)
-    }
-}
-
-private class SwipeGrid(context: Context, val change: (Int) -> Unit) : GridView(context) {
-    private var x = 0f
-    private var y = 0f
-    private var horizontal = false
-
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> { x = event.x; y = event.y; horizontal = false }
-            MotionEvent.ACTION_MOVE -> if (!horizontal && abs(x - event.x) > width * 0.12f &&
-                abs(x - event.x) > abs(y - event.y) * 1.5f) {
-                horizontal = true
-                val cancel = MotionEvent.obtain(event)
-                cancel.action = MotionEvent.ACTION_CANCEL
-                super.onTouchEvent(cancel)
-                cancel.recycle()
-            }
-            MotionEvent.ACTION_UP -> if (horizontal) change(if (event.x < x) 1 else -1)
-        }
-        return horizontal || super.onTouchEvent(event)
     }
 }
