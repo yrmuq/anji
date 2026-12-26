@@ -1,4 +1,7 @@
 set -eu
+if [ -f .trivyignore.yaml ]; then
+    yq eval . .trivyignore.yaml >/dev/null
+fi
 python3 - <<'PY'
 import ast, re, xml.etree.ElementTree as ET
 from pathlib import Path
