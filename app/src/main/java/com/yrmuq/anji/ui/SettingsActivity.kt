@@ -892,21 +892,29 @@ class SettingsActivity : AppCompatActivity() {
             )
         }
 
-        val logoView = ImageView(this).apply {
+        // Strict 1/3 left column (logo centered at 75% width inside its third) + 2/3 right text column
+        val logoSlot = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(12)
+            }
+        }
+        logoSlot.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 0, 0.125f) })
+        logoSlot.addView(ImageView(this).apply {
             setImageResource(R.drawable.ic_anji_about_logo)
             contentDescription = getString(R.string.app_name)
             adjustViewBounds = true
             scaleType = ImageView.ScaleType.FIT_CENTER
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.75f).apply {
-                marginEnd = dp(14)
-            }
-        }
-        row.addView(logoView)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.75f)
+        })
+        logoSlot.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 0, 0.125f) })
+        row.addView(logoSlot)
 
         val textCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2.25f)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f)
         }
 
         val namePrefix = getString(R.string.label_about_name_prefix).trimEnd()
