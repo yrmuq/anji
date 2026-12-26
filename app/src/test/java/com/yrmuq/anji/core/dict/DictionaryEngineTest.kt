@@ -33,6 +33,8 @@ class DictionaryEngineTest {
         val ruNext = ru.predictNextWords("спасибо", 3).map { it.first }
         assertTrue("Expected bigram predictions for 'спасибо', got $ruNext", ruNext.isNotEmpty())
 
+        assertEquals(ru.predictNextWords("нам"), ru.predictNextWords("Нам"))
+
         val en = AospBinaryDict.fromFile(assetFile("main_en.dict"), fallbackLocale = "en")
         assertEquals("en", en.metadata.locale)
         assertTrue("Expected non-zero update timestamp in EN dict header", en.metadata.updatedAtEpochSeconds > 0L)

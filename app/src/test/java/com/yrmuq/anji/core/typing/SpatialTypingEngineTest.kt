@@ -240,6 +240,7 @@ class SpatialTypingEngineTest {
         val afterSpace = AdjacentWordExtractor.extract("привет ") { RussianLanguagePack.isWordChar(it) }
         assertEquals("", afterSpace.currentWordPrefix)
         assertEquals("привет", afterSpace.previousWord)
+        assertNull(AdjacentWordExtractor.extract("привет. ") { RussianLanguagePack.isWordChar(it) }.previousWord)
     }
 
     @Test
@@ -343,6 +344,57 @@ class SpatialTypingEngineTest {
         assertNull(corrected("запускай"))
         personal.addExplicit("жапускай", "ru")
         assertNull(corrected("жапускай"))
+    }
+
+    @Test
+    fun weighsRussianWordContextAndNeighborTouchesWithoutReplacingEveryKnownWord() {
+        val dictionary = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
+        val geometry = ruGeometry()
+        val personal = PersonalDictionary()
+        fun corrected(word: String, previous: String? = null, dx: Float = 0f, dy: Float = 0f): String? {
+            val taps = word.map { ch ->
+                val key = ch.lowercaseChar()
+                tapFor(geometry, key, if (key == 'д') dx else 0f, if (key == 'р') dy else 0f)
+                    .also { assertEquals(key, it.literalChar) }
+            }
+            return decoder.decode(
+                taps, word, "ru", geometry, AdaptiveTouchProfile(), dictionary, personal, previous,
+            ).autocorrectWord
+        }
+
+        assertEquals("Нужно", corrected("Нудно"))
+        assertEquals("Нам", corrected("Рам"))
+        assertEquals("нужно", corrected("нудно"))
+        assertEquals("нам", corrected("рам"))
+        assertEquals("Нам", corrected("Рам", dy = 0.1f))
+        for (previous in listOf("мне", "Нам", "Тебе", "Вам")) {
+            assertEquals(previous, "нужно", corrected("нудно", previous))
+        }
+        for (previous in listOf("к", "Помогите", "помоги", "Зачем", "расскажи")) {
+            assertEquals(previous, "нам", corrected("рам", previous))
+        }
+        assertEquals("воду", corrected("вожу", "пить"))
+        assertNull(corrected("вожу", "я"))
+
+        assertEquals("нужно", corrected("нудно", "сейчас", dx = 0.55f))
+        assertEquals("нам", corrected("рам", "он", dy = -0.59f))
+        assertNull(corrected("рам", dy = 0.35f))
+        assertNull(corrected("нудно", "мне", dx = -0.35f))
+
+        for (previous in listOf("это", "очень", "было")) assertNull(corrected("нудно", previous))
+        for (previous in listOf("оконных", "покраска", "много")) assertNull(corrected("рам", previous))
+        for (word in listOf("нужно", "Нам", "РАМ", "НУДНО", "РаМ", "патч", "сало", "мам", "топ")) {
+            assertNull(word, corrected(word))
+        }
+        personal.recordBigram("мне", "нудно", "ru")
+        assertEquals("нужно", corrected("нудно", "Мне"))
+        personal.recordBigram("мне", "нудно", "ru")
+        assertNull(corrected("нудно", "Мне"))
+
+        personal.addExplicit("рам", "ru")
+        assertNull(corrected("Рам", "Помогите"))
+        personal.removeOrBlock("нужно", "ru")
+        assertNull(corrected("нудно", "мне"))
     }
 
     @Test

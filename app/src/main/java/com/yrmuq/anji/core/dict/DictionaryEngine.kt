@@ -327,8 +327,10 @@ class AospBinaryDict private constructor(
 
     override fun predictNextWords(prevWord: String, limit: Int): List<Pair<String, Int>> {
         if (prevWord.isEmpty() || limit <= 0) return emptyList()
-        val node = lookupNode(prevWord) ?: lookupNode(prevWord.lowercase()) ?: return emptyList()
-        if (!node.hasBigrams) return emptyList()
+        // A capitalized prefix in the trie may have no predictions of its own.
+        val node = lookupNode(prevWord)?.takeIf { it.hasBigrams }
+            ?: prevWord.lowercase().takeIf { it != prevWord }?.let(::lookupNode)?.takeIf { it.hasBigrams }
+            ?: return emptyList()
         val rawBigrams = readBigramsForNode(node.nodeRef)
         if (rawBigrams.isEmpty()) return emptyList()
 

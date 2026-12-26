@@ -110,6 +110,7 @@ object AdjacentWordExtractor {
 
         var prevEnd = wordStart
         while (prevEnd > 0 && !isWordChar(textBeforeCursor[prevEnd - 1])) {
+            if (textBeforeCursor[prevEnd - 1] in ".!?\n") return AdjacentWordContext(prefix, null)
             prevEnd--
         }
         var prevStart = prevEnd
@@ -302,6 +303,7 @@ class SpatialBeamDecoder {
         private const val REPEAT_INSERTION_COST = 1.75
         private const val TRANSPOSITION_COST = 1.45
         private const val CASE_EXACT_BONUS = 0.12
+        private val RU_SENTENCE_STARTERS = setOf("нам", "нужно")
     }
 
     fun decode(
@@ -325,16 +327,6 @@ class SpatialBeamDecoder {
             ax to ay
         }
 
-        val bigramBoosts = HashMap<String, Double>()
-        if (!previousWord.isNullOrBlank()) {
-            dictionary?.predictNextWords(previousWord, 12)?.forEach { (w, weight) ->
-                bigramBoosts[w.lowercase()] = (bigramBoosts[w.lowercase()] ?: 0.0) + 1.35 + ln(weight.toDouble() + 1.0) * 0.40
-            }
-            personalDictionary.predictNextWords(previousWord, loc, 12).forEach { (w, cnt) ->
-                bigramBoosts[w.lowercase()] = (bigramBoosts[w.lowercase()] ?: 0.0) + 1.75 + ln(cnt.toDouble() + 1.0) * 0.50
-            }
-        }
-
         val candidates = LinkedHashMap<String, SuggestionCandidate>()
         val n = touches.size
         val minAllowedLen = (n - MAX_LENGTH_DELTA).coerceAtLeast(if (n >= 2) 2 else 1)
@@ -343,6 +335,13 @@ class SpatialBeamDecoder {
         val literalFreq = dictionary?.lookupFrequency(literalWord) ?: 0
         val literalInPersonal = personalDictionary.contains(literalWord, loc)
         val literalIsKnown = (literalFreq > 0 && !personalDictionary.isBlocked(literalWord, loc)) || literalInPersonal
+
+        val checkRussianNeighbor = loc == "ru" && literalIsKnown && !literalInPersonal &&
+            literalFreq in 1..99 && n >= 3 && literalWord.length == n && literalWord.drop(1).all { it.isLowerCase() }
+        val bigramBoosts = contextBoosts(
+            previousWord, loc, dictionary, personalDictionary, geometry,
+            knownNeighbor = literalWord.takeIf { checkRussianNeighbor },
+        )
 
         // 1. Score trie dictionary via Abyss spatial beam search (strict -2..+2 length corridor & neighbor priority)
         val literalFirstIsLower = literalWord.firstOrNull()?.isLowerCase() == true
@@ -411,8 +410,8 @@ class SpatialBeamDecoder {
             literalIsKnown = literalIsKnown,
             literalInPersonal = literalInPersonal,
             literalFreq = literalFreq,
-            topCandidate = top,
             sortedCandidates = sorted,
+            neighborContext = bigramBoosts.keys.takeIf { checkRussianNeighbor },
             dictionary = dictionary,
             geometry = geometry,
             mode = mode,
@@ -448,6 +447,45 @@ class SpatialBeamDecoder {
             autocorrectWord = autocorrectWord,
             offerSaveWord = offerSave,
         )
+    }
+
+    private fun contextBoosts(
+        previousWord: String?,
+        locale: String,
+        dictionary: TrieDictionary?,
+        personal: PersonalDictionary,
+        geometry: LayoutGeometry,
+        knownNeighbor: String?,
+    ): Map<String, Double> {
+        val boosts = HashMap<String, Double>()
+        if (!previousWord.isNullOrBlank()) {
+            dictionary?.predictNextWords(previousWord, 12)?.forEach { (word, weight) ->
+                val key = word.lowercase()
+                boosts[key] = (boosts[key] ?: 0.0) + 1.35 + ln(weight + 1.0) * 0.40
+            }
+        }
+
+        // Fill gaps in Russian sentence starts and dative phrases with one ordinary bigram's weight.
+        if (knownNeighbor != null) {
+            val hints = when {
+                previousWord.isNullOrBlank() -> RU_SENTENCE_STARTERS
+                previousWord.equals("к", ignoreCase = true) || "мне" in boosts -> setOf("нам")
+                else -> emptySet()
+            }
+            for (hint in hints) {
+                if (isSingleNeighborMiss(knownNeighbor, hint, geometry)) boosts.putIfAbsent(hint, 2.5)
+            }
+        }
+
+        if (!previousWord.isNullOrBlank()) {
+            for ((word, count) in personal.predictNextWords(previousWord, locale, 12)) {
+                // A single uncorrected typo also gets recorded. Require repetition for known-word overrides.
+                if (knownNeighbor != null && count == 1) continue
+                val key = word.lowercase()
+                boosts[key] = (boosts[key] ?: 0.0) + 1.75 + ln(count + 1.0) * 0.50
+            }
+        }
+        return boosts
     }
 
     private fun runSpatialBeam(
@@ -836,8 +874,8 @@ class SpatialBeamDecoder {
         literalIsKnown: Boolean,
         literalInPersonal: Boolean,
         literalFreq: Int,
-        topCandidate: SuggestionCandidate?,
         sortedCandidates: List<SuggestionCandidate>,
+        neighborContext: Set<String>?,
         dictionary: TrieDictionary?,
         geometry: LayoutGeometry,
         mode: AutocorrectMode,
@@ -870,9 +908,18 @@ class SpatialBeamDecoder {
             if (rareOverride != null) return rareOverride
         }
 
-        // Known words (e.g. "скрой") are never overwritten outside the ultra-common neighbor guard above.
-        if (literalIsKnown) return null
-        if (topCandidate == null) return null
+        if (literalIsKnown) {
+            if (neighborContext == null || dictionary == null || literalWord.lowercase() in neighborContext) return null
+            val literal = sortedCandidates.firstOrNull { it.isLiteral } ?: return null
+            val alternative = sortedCandidates.firstOrNull { !it.isLiteral } ?: return null
+            val word = alternative.word.lowercase()
+            // With context, tolerate a near tie. Otherwise the neighboring key must win on tap evidence.
+            val margin = if (word in neighborContext) 0.9 else 0.0
+            if (alternative.score + margin <= literal.score || !isSingleNeighborMiss(literalWord, word, geometry)) return null
+            val frequency = dictionary.lookupFrequency(word)
+            return alternative.word.takeIf { frequency >= 130 && frequency >= literalFreq * 1.5 }
+        }
+        val topCandidate = sortedCandidates.firstOrNull() ?: return null
         if (topCandidate.word.any { it.isWhitespace() }) return null
         if (topCandidate.word.length !in minAllowedLen..maxAllowedLen) return null
         if (topCandidate.word.equals(literalWord, ignoreCase = true)) return null
