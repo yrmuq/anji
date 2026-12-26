@@ -1,1 +1,81 @@
+<div align="center">
+
+<img src="assets/logo.webp" alt="Anji" width="160">
+
 # anji [暗字]
+
+![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84)
+[![License](https://img.shields.io/badge/License-GPL--3.0-blue)](LICENSE)
+
+</div>
+
+---
+
+> [!NOTE]
+> Anji is in active development. Some features may change. To discard learned touch offsets, choose **Typing → Reset adaptation**. This leaves your personal dictionary intact.
+
+---
+
+Anji is a Russian and English keyboard for Android. It uses the Android input method framework and a custom Kotlin keyboard view to correct near misses using the location of each tap. Typing, autocorrection and your personal dictionary work offline.
+
+<table align="center"><tr><td align="center"><img src="assets/screenshot-dark.webp" alt="Dark Theme"><br>Dark Theme</td><td align="center"><img src="assets/screenshot-light.webp" alt="Light Theme"><br>Light Theme</td></tr></table>
+
+---
+
+## Features
+
+- Each layout has its own bundled dictionary. Corrections use nearby keys, word frequency and preceding text.
+- Anji learns where you tap. You choose which words to save and can export or import a personal dictionary.
+- Word replacements expand short triggers into text such as an email address.
+- Light, dark and system themes support optional Material You colors. Sound and vibration have separate controls.
+- The optional DeepSeek plugin sends the selection to your configured server when you run a prompt. **With no selection it sends the entire field.** It is unavailable in password fields and other fields Anji identifies as sensitive. Settings checks GitHub for newer public releases.
+
+---
+
+<details>
+<summary><h2>Controls &amp; Shortcuts</h2></summary>
+
+| Input | Action |
+|---|---|
+| Tap `EN` or `RU` | Switch layout and dictionary. |
+| Hold a letter and slide | Choose an alternate character. |
+| Tap `+ word` after a short pause | Save an unfamiliar word. |
+| Swipe left from Backspace | Select characters one by one. Release to delete. |
+| Press Backspace after a correction | Remove the trailing separator first, then press again to restore the typed word. |
+| Type a replacement trigger and press Space | Insert the configured text with no trailing space. Backspace immediately restores the trigger. |
+| Tap the chevron | Access settings, configured prompts, Select All and Copy. |
+| Tap the clipboard | Paste from the system clipboard. |
+
+Configure replacements under **Typing → Word replacements**. A trigger must stand alone. Matching ignores case and runs before autocorrection.
+
+Under **Plugins**, enter your server, API key and model, then add a prompt preset. A single preset runs immediately. With several presets, you choose one each time.
+
+</details>
+
+---
+
+## Installation & Usage
+
+### Release Scheme
+
+Stable releases are requested manually. After the first release, eligible dependency and security fixes can ship on Fridays at 17:00 UTC. Development builds are kept in a private draft.
+
+### Android APK
+
+1. On Android 8.0 or later, download the APK from the [latest stable release](https://github.com/yrmuq/anji/releases/latest) or [all releases](https://github.com/yrmuq/anji/releases) once published.
+2. Open the APK and install it. If prompted, allow your browser or file manager to install apps from this source.
+3. Open Anji, tap **Connect** and enable Anji Keyboard in Android settings. Select it from the system keyboard picker.
+
+Install updates over the existing app to preserve settings and saved words. The stable and development apps have separate storage. Use **My Dictionary → Export** and **Import** to transfer saved words between them.
+
+---
+
+## License & Attribution
+
+Anji is distributed under [GPL-3.0](LICENSE). See [third-party notices](https://github.com/yrmuq/anji/blob/dev/THIRD_PARTY_NOTICES.md) for sources and licensing details.
+
+| Component | Upstream | License | Integration Details |
+|---|---|---|---|
+| AOSP dictionaries | [Helium314/aosp-dictionaries](https://codeberg.org/Helium314/aosp-dictionaries) | `CC-BY-4.0` | Russian and US English word lists bundled with the APK. |
+| Akko Lavenders | [LeanBitLab/LeanType-SoundPacks](https://github.com/LeanBitLab/LeanType-SoundPacks) via [monkeytypegame/monkeytype](https://github.com/monkeytypegame/monkeytype) | `GPL-3.0` | Ten keypress recordings. |
+| Sound playback | [LeanBitLab/LeanType](https://github.com/LeanBitLab/LeanType) | `GPL-3.0` | Adapted variation of sample, pitch, volume and stereo position. |

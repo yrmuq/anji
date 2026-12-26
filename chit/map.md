@@ -1,0 +1,19 @@
+# Module Map
+
+- `.github/project.yml` and `.github/workflows/` — Android app inputs and callers for shared APK checks, isolated signing, dev draft, stable release, recovery, Trivy and synchronization.
+- `.github/scripts/device.py` — emulator upgrade data, keyboard and settings checks, theme captures and Russian large-text smoke test. `.github/scripts/check-infra.sh` checks resource and error catalog parity.
+- `app/build.gradle.kts` and `app/proguard-rules.pro` — Android build config with shared R8 minification & resource shrinking for both `release` and `dev` builds.
+- `dictionaries/manifest.json` — pinned `Helium314/aosp-dictionaries` revision and bundled RU/EN asset paths tracked by `renovate.json` and fetched by Gradle `fetchBundledDictionaries`.
+- `app/src/main/java/com/yrmuq/anji/core/errors/` — `AnjiErrorCode` and `AnjiException` aligned with `docs/errors.md`.
+- `app/src/main/java/com/yrmuq/anji/core/layout/` — extensible `LanguagePack` contract, `RussianLanguagePack`, `EnglishLanguagePack`, `LanguageRegistry`, and key hitbox `LayoutGeometry`.
+- `app/src/main/java/com/yrmuq/anji/core/dict/` — zero-allocation AOSP v2/v202 binary `.dict` reader (`AospBinaryDict`) and plain/`.combined` wordlist parser (`TextWordlistDict`) for tests.
+- `app/src/main/java/com/yrmuq/anji/core/typing/` — `AdaptiveTouchProfile` (bounded per-key & global offset learning), `SpatialBeamDecoder` (`Abyss` single-mode coordinate-aware beam search with substitutions/transpositions/omissions/insertions, hyphen recovery, proper-noun guard, and bigram context), `WordReplacementMatcher` (case-insensitive space-triggered text/symbol expansion), `AutoCapsResolver`, and `NextWordPredictor`.
+- `app/src/main/java/com/yrmuq/anji/core/personal/` — `PersonalDictionary` (manual-only explicit saves, blocklist, personal bigrams, versioned JSON export/import).
+- `app/src/main/java/com/yrmuq/anji/core/gesture/` — `BackspaceSwipeController` (character-by-character swipe-left selection and release deletion).
+- `app/src/main/java/com/yrmuq/anji/core/plugin/` — `KeyboardPlugin` contract and `DeepSeekPlugin` (OpenAI-compatible chat completions via OkHttp, prompt presets, selection-or-full-text targeting, sensitive-field guard).
+- `app/src/main/java/com/yrmuq/anji/data/` — `AnjiPreferences` (minimal settings, personal dictionary, and touch profile persistence), `DictionaryRepository` (bundled assets + update-date metadata), and `UpdateChecker` (SemVer check against GitHub latest release).
+- `app/src/main/java/com/yrmuq/anji/ime/` — `KeyboardCanvasView` (Canvas renderer, dynamic Enter icons, long-press alternates, backspace swipe/hold), `TopBarIconButton` (vector icons for expandable toolbar & clipboard paste), `KeySoundEngine` (Akko Lavenders anti-fatigue audio engine), and `AnjiInputMethodService` (IME lifecycle, silent Abyss autocorrect, expandable icon toolbar, Paste button, 300 ms `+ word` banner, flush-cursor undo, adjacent-word continuation, DeepSeek preset picker & undo).
+- `app/src/main/java/com/yrmuq/anji/ui/` — `AnjiDesignSystem` (`ui-design.html` tokens, liquid pill switch, capsule slider, soft-pill dropdown, pill buttons/inputs, version status badge) and `SettingsActivity` (single-page settings with Plugins & About sections + dedicated My Dictionary, Word Replacements, and Prompt Presets slide sub-screens with predictive swipe-back handling; localized RU/EN with Material You tinting).
+- `assets/screenshot-{dark,light}.webp` — lossless device captures of Anji in the personal dictionary search field.
+- `assets/logo.webp` and `app/src/main/res/{drawable,drawable-nodpi,mipmap-*}/` — Anji cosmic keyboard orb logo, adaptive launcher icon (flush orb foreground + cosmic plum radial gradient background for circular and square/squircle masks), and About-section logo.
+- `app/src/main/assets/sounds/akko_lavenders/` and `THIRD_PARTY_NOTICES.md` — 10 GPL-3.0 Akko Lavenders switch samples sourced from Monkeytype / LeanType with attribution.
