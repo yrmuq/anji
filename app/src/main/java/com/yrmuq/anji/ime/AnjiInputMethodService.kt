@@ -172,10 +172,17 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     override fun onCreateInputView(): View {
         val screenW = resources.displayMetrics.widthPixels.coerceAtLeast(320)
         val outerMarginPx = (screenW * LayoutBuilder.OUTER_MARGIN_X_RATIO).toInt()
+        val keyGapPx = (screenW * LayoutBuilder.KEY_GAP_X_RATIO).toInt()
         val topBarHeightPx = (screenW * LayoutBuilder.TOP_BAR_HEIGHT_RATIO).toInt()
         val topChipSizePx = (screenW * LayoutBuilder.TOP_CHIP_SIZE_RATIO).toInt()
         val topPadPx = (screenW * (12f / 1080f)).toInt()
         val topBottomPadPx = (screenW * (25f / 1080f)).toInt()
+
+        // Align top-bar buttons to the 11-column Russian letter grid (1 + 2 + 2 + 2 + 2 + 2 = 11 keys).
+        val usableWidthPx = (screenW - outerMarginPx * 2).coerceAtLeast(1)
+        val ruKeyWidthPx = (usableWidthPx - keyGapPx * 10) / 11f
+        val singleRuColWidthPx = ruKeyWidthPx.toInt().coerceAtLeast(1)
+        val doubleRuColWidthPx = (ruKeyWidthPx * 2f + keyGapPx).toInt().coerceAtLeast(1)
 
         rootContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -204,12 +211,10 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             setPadding(outerMarginPx, topPadPx, outerMarginPx, topBottomPadPx)
         }
 
-        val chipGapPx = (screenW * 0.014f).toInt()
-
         toolbarToggleButton = TopBarIconButton(this, TopBarIcon.CHEVRON_RIGHT).apply {
             contentDescription = getString(R.string.cd_toggle_tools)
-            layoutParams = LinearLayout.LayoutParams(topChipSizePx, topChipSizePx).apply {
-                marginEnd = chipGapPx
+            layoutParams = LinearLayout.LayoutParams(singleRuColWidthPx, topChipSizePx).apply {
+                marginEnd = keyGapPx
             }
             setOnClickListener {
                 isToolbarExpanded = !isToolbarExpanded
@@ -235,38 +240,38 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
         toolSettingsButton = TopBarIconButton(this, TopBarIcon.SETTINGS).apply {
             contentDescription = getString(R.string.app_name)
-            layoutParams = LinearLayout.LayoutParams(topChipSizePx, topChipSizePx).apply { marginEnd = chipGapPx }
+            layoutParams = LinearLayout.LayoutParams(doubleRuColWidthPx, topChipSizePx).apply { marginEnd = keyGapPx }
             setOnClickListener {
                 collapseToolbar()
                 openAnjiSettings()
             }
         }
+        toolDeepSeekButton = TopBarIconButton(this, TopBarIcon.DEEPSEEK).apply {
+            contentDescription = getString(R.string.section_deepseek)
+            layoutParams = LinearLayout.LayoutParams(doubleRuColWidthPx, topChipSizePx).apply { marginEnd = keyGapPx }
+            setOnClickListener { onPluginButtonClicked() }
+        }
         toolSelectAllButton = TopBarIconButton(this, TopBarIcon.SELECT_ALL).apply {
             contentDescription = getString(R.string.cd_select_all)
-            layoutParams = LinearLayout.LayoutParams(topChipSizePx, topChipSizePx).apply { marginEnd = chipGapPx }
+            layoutParams = LinearLayout.LayoutParams(doubleRuColWidthPx, topChipSizePx).apply { marginEnd = keyGapPx }
             setOnClickListener { handleSelectAllAction() }
         }
         toolCopyButton = TopBarIconButton(this, TopBarIcon.COPY).apply {
             contentDescription = getString(R.string.cd_copy)
-            layoutParams = LinearLayout.LayoutParams(topChipSizePx, topChipSizePx).apply { marginEnd = chipGapPx }
+            layoutParams = LinearLayout.LayoutParams(doubleRuColWidthPx, topChipSizePx)
             setOnClickListener { handleCopyAction() }
-        }
-        toolDeepSeekButton = TopBarIconButton(this, TopBarIcon.DEEPSEEK).apply {
-            contentDescription = getString(R.string.section_deepseek)
-            layoutParams = LinearLayout.LayoutParams(topChipSizePx, topChipSizePx).apply { marginEnd = chipGapPx }
-            setOnClickListener { onPluginButtonClicked() }
         }
 
         expandedToolsContainer.addView(toolSettingsButton)
+        expandedToolsContainer.addView(toolDeepSeekButton)
         expandedToolsContainer.addView(toolSelectAllButton)
         expandedToolsContainer.addView(toolCopyButton)
-        expandedToolsContainer.addView(toolDeepSeekButton)
         suggestionStrip.addView(expandedToolsContainer)
 
         pasteButton = TopBarIconButton(this, TopBarIcon.PASTE).apply {
             contentDescription = getString(R.string.cd_paste)
-            layoutParams = LinearLayout.LayoutParams(topChipSizePx, topChipSizePx).apply {
-                marginStart = chipGapPx
+            layoutParams = LinearLayout.LayoutParams(doubleRuColWidthPx, topChipSizePx).apply {
+                marginStart = keyGapPx
             }
             setOnClickListener { handlePasteAction() }
         }

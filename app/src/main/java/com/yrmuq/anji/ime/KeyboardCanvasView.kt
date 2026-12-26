@@ -181,8 +181,8 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
     private val density = resources.displayMetrics.density
     private val backspaceSwipe = BackspaceSwipeController(
-        activationSlopPx = 26f * density,
-        pixelsPerChar = 18f * density,
+        activationSlopPx = 20f * density,
+        pixelsPerChar = 12f * density,
     )
     private var isBackspaceHold = false
     private var backspaceRepeatCount = 0

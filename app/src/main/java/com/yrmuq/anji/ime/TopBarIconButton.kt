@@ -102,7 +102,7 @@ class TopBarIconButton(
         when (icon) {
             TopBarIcon.CHEVRON_RIGHT -> drawChevron(canvas, cx, cy, size * 0.20f)
             TopBarIcon.PASTE -> drawPaste(canvas, cx, cy, size * 0.27f)
-            TopBarIcon.SETTINGS -> drawSettingsGear(canvas, cx, cy, size * 0.26f)
+            TopBarIcon.SETTINGS -> drawSettingsGear(canvas, cx, cy, size * 0.28f)
             TopBarIcon.SELECT_ALL -> drawSelectAll(canvas, cx, cy, size * 0.25f)
             TopBarIcon.COPY -> drawCopy(canvas, cx, cy, size * 0.25f)
             TopBarIcon.DEEPSEEK -> drawSparkle(canvas, cx, cy, size * 0.27f)
@@ -135,19 +135,46 @@ class TopBarIconButton(
     }
 
     private fun drawSettingsGear(canvas: Canvas, cx: Float, cy: Float, r: Float) {
-        val outerR = r * 0.96f
-        val innerR = r * 0.68f
-        val teeth = 8
+        val teeth = 6
+        val rOuter = r * 1.06f
+        val rBody = r * 0.74f
+        val rHole = r * 0.37f
+        val halfBase = Math.toRadians(15.5)
+        val halfTop = Math.toRadians(9.5)
+        val step = 2.0 * PI / teeth
+
+        fun px(radius: Float, angle: Double): Float = cx + (radius * cos(angle)).toFloat()
+        fun py(radius: Float, angle: Double): Float = cy + (radius * sin(angle)).toFloat()
+
+        path.reset()
+        path.fillType = Path.FillType.EVEN_ODD
         for (i in 0 until teeth) {
-            val angle = i * (2.0 * PI / teeth)
-            val x1 = cx + (innerR * cos(angle)).toFloat()
-            val y1 = cy + (innerR * sin(angle)).toFloat()
-            val x2 = cx + (outerR * cos(angle)).toFloat()
-            val y2 = cy + (outerR * sin(angle)).toFloat()
-            canvas.drawLine(x1, y1, x2, y2, strokePaint)
+            val center = -PI / 2.0 + i * step
+            val baseL = center - halfBase
+            val topL = center - halfTop
+            val topR = center + halfTop
+            val baseR = center + halfBase
+            val valleyMid = center + step * 0.5
+            val nextBaseL = center + step - halfBase
+
+            if (i == 0) {
+                path.moveTo(px(rBody, baseL), py(rBody, baseL))
+            } else {
+                path.lineTo(px(rBody, baseL), py(rBody, baseL))
+            }
+            path.lineTo(px(rOuter, topL), py(rOuter, topL))
+            path.lineTo(px(rOuter, topR), py(rOuter, topR))
+            path.lineTo(px(rBody, baseR), py(rBody, baseR))
+            path.quadTo(
+                px(rBody * 1.033f, valleyMid),
+                py(rBody * 1.033f, valleyMid),
+                px(rBody, nextBaseL),
+                py(rBody, nextBaseL),
+            )
         }
-        canvas.drawCircle(cx, cy, r * 0.66f, strokePaint)
-        canvas.drawCircle(cx, cy, r * 0.25f, strokePaint)
+        path.close()
+        path.addCircle(cx, cy, rHole, Path.Direction.CCW)
+        canvas.drawPath(path, fillPaint)
     }
 
     private fun drawSelectAll(canvas: Canvas, cx: Float, cy: Float, r: Float) {
