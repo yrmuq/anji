@@ -23,23 +23,29 @@
     <string name="label_sound_volume">Громкость</string>
     <string name="btn_reset_touch_profile">Сбросить подстройку</string>
     <string name="btn_confirm_reset">Сбросить</string>
-    <string name="dialog_reset_touch_confirm">Сбросить накопленную подстройку под промахи?</string>
+    <string name="dialog_reset_touch_confirm">Сбросить подстройку?</string>
     <string name="toast_touch_reset">Подстройка сброшена</string>
+    <string name="section_word_replacements">Замены слов</string>
+    <string name="label_replacements_empty">Пустой список</string>
+    <string name="btn_add_replacement">Добавить</string>
+    <string name="hint_replacement_trigger">Начальное</string>
+    <string name="hint_replacement_target">Конечное</string>
+    <string name="dialog_delete_replacement_confirm">Удалить замену «%1$s»?</string>
 
     <string name="section_personal_dict">Мой словарь</string>
-    <string name="dialog_delete_word_confirm">Удалить слово «%1$s» из «Моего словаря»?</string>
-    <string name="hint_search_personal">Поиск сохранённых слов…</string>
+    <string name="dialog_delete_word_confirm">Удалить слово «%1$s»</string>
+    <string name="hint_search_personal">Поиск</string>
     <string name="btn_add_word">Добавить</string>
     <string name="btn_export">Экспорт</string>
     <string name="btn_import">Импорт</string>
     <string name="btn_delete">Удалить</string>
     <string name="btn_edit">Изменить</string>
     <string name="btn_save">Сохранить</string>
-    <string name="label_personal_empty">В личном словаре пока пусто</string>
+    <string name="label_personal_empty">Пустой список</string>
     <string name="hint_new_word">Слово</string>
-    <string name="toast_backup_exported">Личный словарь сохранён в файл</string>
-    <string name="toast_backup_imported">Личный словарь загружен</string>
-    <string name="toast_backup_error">Не удалось сохранить или загрузить файл словаря</string>
+    <string name="toast_backup_exported">Словарь сохранён</string>
+    <string name="toast_backup_imported">Словарь загружен</string>
+    <string name="toast_backup_error">Не удалось</string>
 
     <string name="dict_updated_on">Обновлён %1$s</string>
     <string name="dict_updated_unknown">Встроен</string>
@@ -47,13 +53,13 @@
     <string name="section_deepseek">DeepSeek</string>
     <string name="label_deepseek_enable">DeepSeek</string>
     <string name="section_prompt_presets">Промт пресеты</string>
-    <string name="hint_server_url">Адрес сервера (https://api.deepseek.com/chat/completions)</string>
+    <string name="hint_server_url">Адрес сервера</string>
     <string name="hint_api_key">API-ключ</string>
-    <string name="hint_model">Модель (например, deepseek-flash)</string>
+    <string name="hint_model">Модель ИИ</string>
     <string name="btn_save_connection">Сохранить</string>
     <string name="btn_edit_connection">Редактировать</string>
     <string name="toast_saved">Сохранено</string>
-    <string name="label_presets_empty">Пресетов пока нет</string>
+    <string name="label_presets_empty">Пустой список</string>
     <string name="btn_add_preset">Добавить</string>
     <string name="hint_preset_name">Название</string>
     <string name="hint_preset_prompt">Промт</string>
@@ -82,8 +88,8 @@
     <string name="ime_word_saved">Сохранено: %1$s</string>
     <string name="ime_word_removed">Удалено: %1$s</string>
     <string name="ime_swipe_delete_count">Удалить: %1$d симв.</string>
-    <string name="ime_plugin_no_text">В поле нет текста</string>
+    <string name="ime_plugin_no_text">Нет текста</string>
     <string name="ime_plugin_error">DeepSeek: ошибка (%1$s)</string>
-    <string name="ime_plugin_generic_error">Не удалось выполнить запрос к DeepSeek</string>
+    <string name="ime_plugin_generic_error">DeepSeek: ошибка</string>
     <string name="toast_error_code">Ошибка (%1$s)</string>
 </resources>

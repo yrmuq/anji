@@ -23,23 +23,29 @@
     <string name="label_sound_volume">Volume</string>
     <string name="btn_reset_touch_profile">Reset adaptation</string>
     <string name="btn_confirm_reset">Reset</string>
-    <string name="dialog_reset_touch_confirm">Reset learned tap offset adaptation?</string>
-    <string name="toast_touch_reset">Tap adaptation reset</string>
+    <string name="dialog_reset_touch_confirm">Reset adaptation?</string>
+    <string name="toast_touch_reset">Adaptation reset</string>
+    <string name="section_word_replacements">Word replacements</string>
+    <string name="label_replacements_empty">Empty list</string>
+    <string name="btn_add_replacement">Add</string>
+    <string name="hint_replacement_trigger">From</string>
+    <string name="hint_replacement_target">To</string>
+    <string name="dialog_delete_replacement_confirm">Delete replacement “%1$s”?</string>
 
     <string name="section_personal_dict">My Dictionary</string>
-    <string name="dialog_delete_word_confirm">Remove “%1$s” from My Dictionary?</string>
-    <string name="hint_search_personal">Search saved words…</string>
+    <string name="dialog_delete_word_confirm">Delete word “%1$s”</string>
+    <string name="hint_search_personal">Search</string>
     <string name="btn_add_word">Add</string>
     <string name="btn_export">Export</string>
     <string name="btn_import">Import</string>
     <string name="btn_delete">Delete</string>
     <string name="btn_edit">Edit</string>
     <string name="btn_save">Save</string>
-    <string name="label_personal_empty">No personal words yet</string>
+    <string name="label_personal_empty">Empty list</string>
     <string name="hint_new_word">Word</string>
-    <string name="toast_backup_exported">Personal dictionary exported</string>
-    <string name="toast_backup_imported">Personal dictionary imported</string>
-    <string name="toast_backup_error">Could not export or import backup</string>
+    <string name="toast_backup_exported">Dictionary saved</string>
+    <string name="toast_backup_imported">Dictionary loaded</string>
+    <string name="toast_backup_error">Failed</string>
 
     <string name="dict_updated_on">Updated %1$s</string>
     <string name="dict_updated_unknown">Bundled</string>
@@ -47,13 +53,13 @@
     <string name="section_deepseek">DeepSeek</string>
     <string name="label_deepseek_enable">DeepSeek</string>
     <string name="section_prompt_presets">Prompt presets</string>
-    <string name="hint_server_url">Server URL (https://api.deepseek.com/chat/completions)</string>
+    <string name="hint_server_url">Server URL</string>
     <string name="hint_api_key">API Key</string>
-    <string name="hint_model">Model (e.g. deepseek-flash)</string>
+    <string name="hint_model">AI model</string>
     <string name="btn_save_connection">Save</string>
     <string name="btn_edit_connection">Edit</string>
     <string name="toast_saved">Saved</string>
-    <string name="label_presets_empty">No presets yet</string>
+    <string name="label_presets_empty">Empty list</string>
     <string name="btn_add_preset">Add</string>
     <string name="hint_preset_name">Name</string>
     <string name="hint_preset_prompt">Prompt</string>
@@ -82,8 +88,8 @@
     <string name="ime_word_saved">Saved: %1$s</string>
     <string name="ime_word_removed">Removed: %1$s</string>
     <string name="ime_swipe_delete_count">Delete %1$d chars</string>
-    <string name="ime_plugin_no_text">Nothing to process</string>
-    <string name="ime_plugin_error">DeepSeek error (%1$s)</string>
-    <string name="ime_plugin_generic_error">DeepSeek request failed</string>
+    <string name="ime_plugin_no_text">No text</string>
+    <string name="ime_plugin_error">DeepSeek: error (%1$s)</string>
+    <string name="ime_plugin_generic_error">DeepSeek: error</string>
     <string name="toast_error_code">Operation failed (%1$s)</string>
 </resources>

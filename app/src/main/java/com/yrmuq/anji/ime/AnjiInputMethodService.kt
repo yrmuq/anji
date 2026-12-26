@@ -52,6 +52,7 @@ import com.yrmuq.anji.core.typing.BackspaceUndoAction
 import com.yrmuq.anji.core.typing.LastAutoCorrection
 import com.yrmuq.anji.core.typing.SpatialBeamDecoder
 import com.yrmuq.anji.core.typing.TouchSample
+import com.yrmuq.anji.core.typing.WordReplacementMatcher
 import com.yrmuq.anji.data.AnjiPreferences
 import com.yrmuq.anji.data.AppThemeMode
 import com.yrmuq.anji.data.DictionaryRepository
@@ -861,6 +862,11 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
     private fun handleSpaceTap(ic: android.view.inputmethod.InputConnection) {
         detachStaleComposingIfCursorMoved(ic)
+        if (!isSensitiveField && settings.wordReplacements.isNotEmpty() && tryApplyWordReplacementOnSpace(ic)) {
+            syncAutoShift(ic)
+            refreshSuggestionsAsync()
+            return
+        }
         if (composingText.isNotEmpty()) {
             commitWithAutocorrectIfNeeded(ic, trailingSeparator = " ")
         } else {
@@ -870,6 +876,41 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         }
         syncAutoShift(ic)
         refreshSuggestionsAsync()
+    }
+
+    private fun tryApplyWordReplacementOnSpace(ic: android.view.inputmethod.InputConnection): Boolean {
+        val rules = settings.wordReplacements
+        if (rules.isEmpty()) return false
+        val maxTriggerLen = rules.maxOfOrNull { it.trigger.trim().length } ?: 0
+        if (maxTriggerLen <= 0) return false
+
+        val before = ic.getTextBeforeCursor(maxTriggerLen + 4, 0)?.toString().orEmpty()
+        val match = WordReplacementMatcher.matchTokenBeforeCursor(before, rules) ?: return false
+
+        markInternalEditWindow()
+        ic.beginBatchEdit()
+        try {
+            if (composingText.isNotEmpty() && composingText.toString() == match.matchedTrigger && editorHasComposingSpan) {
+                ic.commitText(match.replacement, 1)
+            } else {
+                ic.finishComposingText()
+                ic.deleteSurroundingText(match.matchedTrigger.length, 0)
+                ic.commitText(match.replacement, 1)
+            }
+        } finally {
+            ic.endBatchEdit()
+        }
+        resetComposingState(clearPreviousWord = false)
+        lastAutoCorrection = LastAutoCorrection(
+            originalTyped = match.matchedTrigger,
+            committedWord = match.replacement,
+            trailingSeparator = "",
+            locale = activePack.code,
+        )
+        pendingIdleSaveWord = null
+        revertedUnknownWord = null
+        previousWord = match.replacement
+        return true
     }
 
     private fun handleEnterTap(ic: android.view.inputmethod.InputConnection) {

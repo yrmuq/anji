@@ -8,6 +8,7 @@ import com.yrmuq.anji.core.personal.PersonalDictionary
 import com.yrmuq.anji.core.plugin.DeepSeekConfig
 import com.yrmuq.anji.core.plugin.PromptPreset
 import com.yrmuq.anji.core.typing.AdaptiveTouchProfile
+import com.yrmuq.anji.core.typing.WordReplacementRule
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -34,6 +35,7 @@ data class KeyboardSettings(
     val dynamicColorEnabled: Boolean = true,
     val appLanguage: AppLanguageMode = AppLanguageMode.SYSTEM,
     val deepSeek: DeepSeekConfig = DeepSeekConfig(),
+    val wordReplacements: List<WordReplacementRule> = emptyList(),
 )
 
 class AnjiPreferences(context: Context) {
@@ -85,6 +87,7 @@ class AnjiPreferences(context: Context) {
         private const val KEY_DS_API_KEY = "deepseek_api_key"
         private const val KEY_DS_MODEL = "deepseek_model"
         private const val KEY_DS_PRESETS = "deepseek_presets_json"
+        private const val KEY_WORD_REPLACEMENTS = "word_replacements_json"
     }
 
     init {
@@ -135,6 +138,7 @@ class AnjiPreferences(context: Context) {
                         ?: DeepSeekConfig.DEFAULT_MODEL,
                     presets = parsePresets(prefs.getString(KEY_DS_PRESETS, null)),
                 ),
+                wordReplacements = parseWordReplacements(prefs.getString(KEY_WORD_REPLACEMENTS, null)),
             )
         } catch (e: Exception) {
             throw AnjiException(AnjiErrorCode.PREFERENCES_STORAGE, "Failed to read settings", e)
@@ -157,6 +161,7 @@ class AnjiPreferences(context: Context) {
             .putString(KEY_DS_API_KEY, settings.deepSeek.apiKey)
             .putString(KEY_DS_MODEL, settings.deepSeek.model)
             .putString(KEY_DS_PRESETS, serializePresets(settings.deepSeek.presets))
+            .putString(KEY_WORD_REPLACEMENTS, serializeWordReplacements(settings.wordReplacements))
             .apply()
     }
 
@@ -250,6 +255,39 @@ class AnjiPreferences(context: Context) {
                     .put("id", p.id)
                     .put("name", p.name)
                     .put("prompt", p.prompt)
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun parseWordReplacements(raw: String?): List<WordReplacementRule> {
+        if (raw.isNullOrBlank()) return emptyList()
+        val arr = try {
+            JSONArray(raw)
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        val list = ArrayList<WordReplacementRule>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val id = obj.optString("id", "rule-$i")
+            val trigger = obj.optString("trigger", "").trim()
+            val replacement = obj.optString("replacement", "")
+            if (trigger.isNotEmpty() && replacement.isNotEmpty()) {
+                list.add(WordReplacementRule(id = id, trigger = trigger, replacement = replacement))
+            }
+        }
+        return list
+    }
+
+    private fun serializeWordReplacements(rules: List<WordReplacementRule>): String {
+        val arr = JSONArray()
+        for (r in rules) {
+            arr.put(
+                JSONObject()
+                    .put("id", r.id)
+                    .put("trigger", r.trigger)
+                    .put("replacement", r.replacement)
             )
         }
         return arr.toString()

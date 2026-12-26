@@ -52,6 +52,7 @@ import com.yrmuq.anji.core.layout.KeyAction
 import com.yrmuq.anji.core.personal.PersonalDictionary
 import com.yrmuq.anji.core.plugin.PromptPreset
 import com.yrmuq.anji.core.typing.AdaptiveTouchProfile
+import com.yrmuq.anji.core.typing.WordReplacementRule
 import com.yrmuq.anji.data.AnjiPreferences
 import com.yrmuq.anji.data.AppLanguageMode
 import com.yrmuq.anji.data.AppThemeMode
@@ -72,6 +73,7 @@ private enum class SettingsScreen {
     MAIN,
     PERSONAL_DICTIONARY,
     PROMPT_PRESETS,
+    WORD_REPLACEMENTS,
 }
 
 class SettingsActivity : AppCompatActivity() {
@@ -107,6 +109,7 @@ class SettingsActivity : AppCompatActivity() {
     private var personalSearchInput: EditText? = null
     private var dictListContainer: LinearLayout? = null
     private var presetsListContainer: LinearLayout? = null
+    private var wordReplacementsListContainer: LinearLayout? = null
 
     private val slideInterpolator = PathInterpolator(0.22f, 1f, 0.36f, 1f)
 
@@ -274,6 +277,7 @@ class SettingsActivity : AppCompatActivity() {
         }
         refreshPersonalList()
         refreshPresetsList()
+        refreshWordReplacementsList()
     }
 
     override fun onDestroy() {
@@ -314,6 +318,7 @@ class SettingsActivity : AppCompatActivity() {
         personalListContainer = null
         personalSearchInput = null
         presetsListContainer = null
+        wordReplacementsListContainer = null
         currentScreen = screen
         subScreenBackCallback.isEnabled = true
 
@@ -335,6 +340,7 @@ class SettingsActivity : AppCompatActivity() {
         when (screen) {
             SettingsScreen.PERSONAL_DICTIONARY -> populatePersonalDictionaryContent(overlayContent)
             SettingsScreen.PROMPT_PRESETS -> populatePromptPresetsContent(overlayContent)
+            SettingsScreen.WORD_REPLACEMENTS -> populateWordReplacementsContent(overlayContent)
             SettingsScreen.MAIN -> Unit
         }
         overlayScroll.addView(overlayContent)
@@ -370,6 +376,7 @@ class SettingsActivity : AppCompatActivity() {
         personalListContainer = null
         personalSearchInput = null
         presetsListContainer = null
+        wordReplacementsListContainer = null
         if (overlay == null) {
             mainScroll.translationX = 0f
             mainScroll.alpha = 1f
@@ -669,6 +676,21 @@ class SettingsActivity : AppCompatActivity() {
             AnjiUiComponents.makePillButton(
                 context = this,
                 palette = palette,
+                label = getString(R.string.section_word_replacements),
+                variant = PillButtonVariant.SECONDARY,
+            ) {
+                openSubScreen(SettingsScreen.WORD_REPLACEMENTS, animated = true)
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = dp(8) }
+            }
+        )
+        box.addView(
+            AnjiUiComponents.makePillButton(
+                context = this,
+                palette = palette,
                 label = getString(R.string.btn_reset_touch_profile),
                 variant = PillButtonVariant.SECONDARY,
             ) {
@@ -915,7 +937,7 @@ class SettingsActivity : AppCompatActivity() {
             contentDescription = getString(R.string.app_name)
             adjustViewBounds = true
             scaleType = ImageView.ScaleType.FIT_CENTER
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.75f).apply {
                 marginEnd = dp(14)
             }
         }
@@ -924,7 +946,7 @@ class SettingsActivity : AppCompatActivity() {
         val textCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2.25f)
         }
 
         val repoPrefix = getString(R.string.label_about_repository).trimEnd()
@@ -981,6 +1003,200 @@ class SettingsActivity : AppCompatActivity() {
 
         row.addView(textCol)
         box.addView(row)
+    }
+
+    // --- Dedicated Screen: Word Replacements (Add button on top, list below) ---
+
+    private fun populateWordReplacementsContent(container: LinearLayout) {
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(14) }
+        }
+        header.addView(
+            AnjiBackButton(this, palette) {
+                closeSubScreen(animated = true)
+            }.apply {
+                contentDescription = getString(R.string.cd_back)
+                layoutParams = LinearLayout.LayoutParams(dp(44), dp(40)).apply { marginEnd = dp(12) }
+            }
+        )
+        header.addView(TextView(this).apply {
+            text = getString(R.string.section_word_replacements)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(palette.text)
+        })
+        container.addView(header)
+
+        container.addView(
+            AnjiUiComponents.makeCard(this, palette, heading = null) { box ->
+                box.addView(
+                    AnjiUiComponents.makePillButton(
+                        context = this,
+                        palette = palette,
+                        label = getString(R.string.btn_add_replacement),
+                        variant = PillButtonVariant.PRIMARY,
+                    ) {
+                        showWordReplacementEditorDialog(existing = null)
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                        ).apply { bottomMargin = dp(12) }
+                    }
+                )
+                wordReplacementsListContainer = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                }
+                box.addView(wordReplacementsListContainer)
+                refreshWordReplacementsList()
+            }
+        )
+    }
+
+    private fun refreshWordReplacementsList() {
+        val container = wordReplacementsListContainer ?: return
+        container.removeAllViews()
+        val rules = settings.wordReplacements
+        if (rules.isEmpty()) {
+            container.addView(TextView(this).apply {
+                text = getString(R.string.label_replacements_empty)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setTextColor(palette.muted)
+                setPadding(0, dp(2), 0, dp(6))
+            })
+            return
+        }
+        for (rule in rules) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(5), 0, dp(5))
+            }
+            val textCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(8)
+                }
+            }
+            textCol.addView(TextView(this).apply {
+                text = rule.trigger
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(palette.text)
+            })
+            textCol.addView(TextView(this).apply {
+                text = rule.replacement
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTextColor(palette.muted)
+                maxLines = 2
+            })
+            row.addView(textCol)
+            row.addView(
+                AnjiUiComponents.makePillButton(
+                    context = this,
+                    palette = palette,
+                    label = getString(R.string.btn_edit),
+                    variant = PillButtonVariant.SECONDARY,
+                ) {
+                    showWordReplacementEditorDialog(existing = rule)
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { marginEnd = dp(6) }
+                }
+            )
+            row.addView(
+                AnjiUiComponents.makePillButton(
+                    context = this,
+                    palette = palette,
+                    label = getString(R.string.btn_delete),
+                    variant = PillButtonVariant.DANGER,
+                ) {
+                    confirmDeleteWordReplacement(rule)
+                }
+            )
+            container.addView(row)
+        }
+    }
+
+    private fun confirmDeleteWordReplacement(rule: WordReplacementRule) {
+        showStyledDialog(
+            titleText = getString(R.string.btn_delete),
+            positiveLabel = getString(R.string.btn_delete),
+            positiveVariant = PillButtonVariant.DANGER,
+            populateBody = { body ->
+                body.addView(TextView(this).apply {
+                    text = getString(R.string.dialog_delete_replacement_confirm, rule.trigger)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    setTextColor(palette.muted)
+                })
+            },
+            onConfirm = {
+                updateSettings { s ->
+                    s.copy(wordReplacements = s.wordReplacements.filterNot { it.id == rule.id })
+                }
+                refreshWordReplacementsList()
+            },
+        )
+    }
+
+    private fun showWordReplacementEditorDialog(existing: WordReplacementRule?) {
+        val triggerInput = AnjiUiComponents.makePillInput(
+            context = this,
+            palette = palette,
+            hintText = getString(R.string.hint_replacement_trigger),
+            initialText = existing?.trigger.orEmpty(),
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(10) }
+        }
+        val targetInput = AnjiUiComponents.makePillInput(
+            context = this,
+            palette = palette,
+            hintText = getString(R.string.hint_replacement_target),
+            initialText = existing?.replacement.orEmpty(),
+            multiline = true,
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+
+        showStyledDialog(
+            titleText = getString(if (existing == null) R.string.btn_add_replacement else R.string.btn_edit),
+            positiveLabel = getString(R.string.btn_save),
+            positiveVariant = PillButtonVariant.PRIMARY,
+            populateBody = { body ->
+                body.addView(triggerInput)
+                body.addView(targetInput)
+            },
+            onConfirm = {
+                val trigger = triggerInput.text?.toString()?.trim().orEmpty()
+                val replacement = targetInput.text?.toString()?.trim().orEmpty()
+                if (trigger.isEmpty() || replacement.isEmpty()) return@showStyledDialog
+                val updated = WordReplacementRule(
+                    id = existing?.id ?: UUID.randomUUID().toString(),
+                    trigger = trigger,
+                    replacement = replacement,
+                )
+                updateSettings { s ->
+                    val list = s.wordReplacements.toMutableList()
+                    val idx = list.indexOfFirst { it.id == updated.id }
+                    if (idx >= 0) list[idx] = updated else list.add(updated)
+                    s.copy(wordReplacements = list)
+                }
+                refreshWordReplacementsList()
+            },
+        )
     }
 
     // --- Dedicated Screen: Prompt Presets (Add button on top, list below) ---
