@@ -12,6 +12,9 @@
 - Always use the bundled Akko Lavenders sound samples whenever keypress sound is enabled (including over headphones/Bluetooth), without sound-profile pickers, headphone toggles, or sound-engine blurbs in Settings.
 - Keep dictionaries bundled with app releases (updated via Renovate) without runtime import/download UI; display each dictionary's header update date instead of file size or "bundled" labels.
 - Keep personal dictionary strictly manual-only (explicit `+ word` banner or dedicated My Dictionary screen opened from Dictionaries settings, with confirmation required before full clear); never auto-learn words automatically.
+- Keep the Settings UI on a single minimalist page styled with the custom `ui-design.html` design system (pill switches with liquid glide, capsule sliders with right-drag stretching ball, soft-pill dropdowns, pill buttons/inputs, 18dp cards, and Material You tinting when enabled), with only My Dictionary opening as a dedicated sub-screen; never include an embedded keyboard test field, keyboard-picker button, or DeepSeek preset blurb.
+- Show a single "Enable" button when Anji is not yet enabled; once enabled, hide the setup block and show a compact `Anji: <version>` block with a green checkmark (up to date / offline) or yellow `i` badge (newer published GitHub release, opening `https://github.com/yrmuq/anji/releases` on tap).
+- Hide DeepSeek connection fields (`serverUrl`, `apiKey`, `model`, Save) while the DeepSeek switch is off, while keeping the presets list and Add Preset button visible even when DeepSeek is off.
 - Keep the DeepSeek plugin button hidden and execution blocked in password or sensitive fields, and hide it whenever disabled or missing server URL, API key, model, or prompt presets; run immediately for a single preset and show an inline picker for multiple presets.
 
 ## External Compatibility Constraints

@@ -81,7 +81,9 @@ android {
         create("dev") {
             initWith(getByName("release"))
             applicationIdSuffix = ".dev"
-            versionNameSuffix = "-dev"
+            if (!resolvedVersionName.contains("-dev")) {
+                versionNameSuffix = "-dev"
+            }
             isMinifyEnabled = false
             signingConfigs.findByName("devSigned")?.let { signingConfig = it }
             matchingFallbacks += listOf("release", "debug")

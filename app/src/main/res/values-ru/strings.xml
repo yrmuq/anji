@@ -4,25 +4,15 @@
     <string name="subtype_ru">Русский (Anji)</string>
     <string name="subtype_en">Английский (Anji)</string>
 
-    <string name="cat_general">Основные</string>
-    <string name="cat_general_sub">Включение клавиатуры и подстройка под промахи</string>
     <string name="cat_appearance">Оформление</string>
-    <string name="cat_appearance_sub">Material You, тема, язык интерфейса</string>
     <string name="cat_sound_haptics">Звук и вибрация</string>
-    <string name="cat_sound_haptics_sub">Громкость звука нажатий и сила вибрации</string>
     <string name="cat_dictionaries">Словари</string>
-    <string name="cat_dictionaries_sub">Языковые словари и Мой словарь</string>
-    <string name="cat_plugins">Плагины</string>
-    <string name="cat_plugins_sub">DeepSeek и пресеты промптов</string>
 
-    <string name="section_setup">Включение клавиатуры</string>
-    <string name="status_ime_not_enabled">Шаг 1: включи Anji в системных настройках клавиатур</string>
-    <string name="status_ime_enabled_not_selected">Шаг 2: Anji включена — выбери её основной клавиатурой</string>
-    <string name="status_ime_active">Клавиатура Anji включена и активна</string>
-    <string name="btn_enable_ime">Перейти к включению клавиатуры</string>
-    <string name="btn_choose_ime">Выбрать Anji основной клавиатурой</string>
-    <string name="section_test_keyboard">Проверка клавиатуры</string>
-    <string name="hint_test_input">Проверь набор, свайп-удаление и DeepSeek здесь…</string>
+    <string name="section_setup">Клавиатура</string>
+    <string name="btn_enable_ime">Включить</string>
+    <string name="version_header_format">Anji: %1$s</string>
+    <string name="cd_up_to_date">Последняя версия</string>
+    <string name="cd_update_available">Доступно обновление</string>
 
     <string name="section_typing">Ввод</string>
     <string name="label_vibration">Вибрация при нажатии</string>
@@ -33,7 +23,6 @@
     <string name="toast_touch_reset">Подстройка под промахи сброшена</string>
 
     <string name="section_personal_dict">Мой словарь</string>
-    <string name="section_personal_dict_sub">Сохранённые слова, поиск, перенос и очистка</string>
     <string name="btn_clear_personal">Очистить словарь</string>
     <string name="dialog_clear_personal_confirm">Удалить все сохранённые слова из «Моего словаря»?</string>
     <string name="toast_personal_cleared">Личный словарь очищен</string>
@@ -50,24 +39,21 @@
     <string name="toast_backup_imported">Личный словарь загружен</string>
     <string name="toast_backup_error">Не удалось сохранить или загрузить файл словаря</string>
 
-    <string name="section_dictionaries">Словари и языки</string>
     <string name="dict_updated_on">Обновлён %1$s</string>
     <string name="dict_updated_unknown">Встроен</string>
 
-    <string name="section_deepseek">Плагин DeepSeek</string>
-    <string name="label_deepseek_enable">Включить плагин DeepSeek</string>
+    <string name="section_deepseek">DeepSeek</string>
+    <string name="label_deepseek_enable">Включить DeepSeek</string>
     <string name="hint_server_url">Адрес сервера (https://api.deepseek.com/v1/chat/completions)</string>
     <string name="hint_api_key">API-ключ</string>
     <string name="hint_model">Модель (например, deepseek-chat)</string>
-    <string name="btn_save_connection">Сохранить подключение</string>
+    <string name="btn_save_connection">Сохранить</string>
     <string name="toast_saved">Сохранено</string>
-    <string name="label_presets_hint">Пресеты промптов (1 пресет запускается сразу, несколько открывают меню)</string>
     <string name="label_presets_empty">Пресетов пока нет</string>
     <string name="btn_add_preset">Добавить пресет</string>
     <string name="hint_preset_name">Название (например, Перевод на EN)</string>
     <string name="hint_preset_prompt">Промпт, который отправится вместе с текстом…</string>
 
-    <string name="section_appearance">Внешний вид и язык</string>
     <string name="label_material_you">Material You</string>
     <string name="label_theme">Тема</string>
     <string name="theme_system">Системная</string>
@@ -86,7 +72,7 @@
     <string name="ime_word_removed">Удалено: %1$s</string>
     <string name="ime_swipe_delete_count">Удалить: %1$d симв.</string>
     <string name="ime_plugin_no_text">В поле нет текста</string>
-    <string name="ime_plugin_error">Ошибка DeepSeek (%1$s)</string>
+    <string name="ime_plugin_error">DeepSeek: ошибка (%1$s)</string>
     <string name="ime_plugin_generic_error">Не удалось выполнить запрос к DeepSeek</string>
     <string name="toast_error_code">Ошибка (%1$s)</string>
 </resources>
