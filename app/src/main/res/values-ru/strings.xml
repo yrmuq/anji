@@ -42,8 +42,25 @@
     <string name="btn_save">Сохранить</string>
     <string name="label_personal_empty">Пустой список</string>
     <string name="hint_new_word">Слово</string>
-    <string name="toast_backup_exported">Словарь сохранён</string>
-    <string name="toast_backup_imported">Словарь загружен</string>
+    <string name="cat_data">Данные</string>
+    <string name="backup_export_title">Экспорт данных</string>
+    <string name="backup_import_title">Импорт данных</string>
+    <string name="backup_all">Выбрать всё</string>
+    <string name="backup_replacements">Автозамены</string>
+    <string name="backup_dictionary">Словарь</string>
+    <string name="backup_plugins">Настройки плагинов</string>
+    <string name="backup_app">Настройки программы</string>
+    <string name="backup_touch">Подстройка</string>
+    <string name="backup_emoji">Недавние эмодзи</string>
+    <string name="backup_key_warning">В настройках плагинов сохраняется ключ DeepSeek в открытом виде. Не передавай этот файл другим.</string>
+    <string name="backup_replace_warning">Импорт заменит данные в выбранных разделах, даже если в копии они пустые.</string>
+    <string name="toast_backup_exported">Копия сохранена</string>
+    <string name="toast_backup_imported">Данные импортированы</string>
+    <string name="backup_invalid">Файл повреждён или формат не поддерживается (%1$s)</string>
+    <string name="backup_too_large">Размер копии больше 8 МБ (%1$s)</string>
+    <string name="backup_read_failed">Не удалось прочитать файл (%1$s)</string>
+    <string name="backup_write_failed">Не удалось сохранить файл (%1$s)</string>
+    <string name="backup_restore_failed">Не удалось восстановить данные (%1$s)</string>
 
     <string name="dict_updated_on">Обновлён %1$s</string>
     <string name="dict_updated_unknown">Встроен</string>

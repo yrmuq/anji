@@ -12,6 +12,8 @@ internal data class EmojiEntry(
 )
 
 internal object EmojiCatalog {
+    const val RECENT_LIMIT = 30
+
     // Index zero is reserved for local history.
     private val categories = listOf(
         "Recent", "Smileys & Emotion", "People & Body", "Animals & Nature", "Food & Drink",
@@ -83,5 +85,5 @@ internal object EmojiCatalog {
     }
 
     fun record(recent: List<String>, symbol: String, privateField: Boolean): List<String> =
-        if (privateField) recent else (listOf(symbol) + recent).distinct().take(30)
+        if (privateField) recent else (listOf(symbol) + recent).distinct().take(RECENT_LIMIT)
 }

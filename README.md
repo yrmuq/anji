@@ -67,11 +67,17 @@ Stable releases are requested manually. After the first release, eligible depend
 
 ### Android APK
 
-1. On Android 8.0 or later, download the APK from the [latest stable release](https://github.com/yrmuq/anji/releases/latest) or [all releases](https://github.com/yrmuq/anji/releases) once published.
+1. On Android 8.0 or later, download the APK from the [latest stable release](https://github.com/yrmuq/anji/releases/latest) or [all releases](https://github.com/yrmuq/anji/releases).
 2. Open the APK and install it. If prompted, allow your browser or file manager to install apps from this source.
 3. Open Anji, tap **Connect** and enable Anji Keyboard in Android settings. Select it from the system keyboard picker.
 
-Install updates over the existing app to preserve settings and saved words. The stable and development apps have separate storage. Use **My Dictionary → Export** and **Import** to transfer saved words between them.
+Install updates over the existing app to preserve settings and saved words. **Anji** and **Anji Dev** install side by side and keep separate data. The development keyboard appears as **Anji Keyboard Dev**.
+
+### Transferring data
+
+Under **Data → Export**, select word replacements, your personal dictionary, plugin settings, app settings, touch adaptation or recent emoji. Save the selected sections in one JSON file (up to 8 MiB). **Plugin settings include the DeepSeek API key in plain text.** Keep the file private or deselect that section.
+
+In the destination app, choose **Data → Import** and open the file. Only sections in the file appear. Each selected section replaces its existing data, even when the imported list is empty. Unselected sections stay unchanged. Both apps need the **Data** section to exchange backups. Dictionary-only files from the original **My Dictionary** screen are unsupported.
 
 ---
 

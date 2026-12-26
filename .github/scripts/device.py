@@ -1,4 +1,5 @@
 """Exercise the installed, signed APK on an isolated, disposable emulator."""
+import json
 import os
 from pathlib import Path
 import re
@@ -81,6 +82,75 @@ def seed():
     shell(f'chown {uid}:{uid} {file} && restorecon {file}')
 
 
+def label(tree, text):
+    return next((n for n in tree.iter() if n.get('text', '').casefold() == text.casefold()), None)
+
+
+def scroll_to(text):
+    for _ in range(7):
+        item = label(screen(), text)
+        if item is not None:
+            _, top, _, bottom = map(int, re.findall(r'\d+', item.get('bounds')))
+            if bottom - top > 60:
+                return item
+        shell('input swipe 450 1400 450 550 350')
+        time.sleep(0.5)
+    raise AssertionError('Missing ' + text)
+
+
+def exercise_data(theme):
+    ru = theme == 'russian-large'
+    start()
+    button = scroll_to('Экспорт' if ru else 'Export')
+    capture('data-' + theme)
+    tap(button)
+    tree = screen()
+    assert label(tree, 'Экспорт данных' if ru else 'Export data') is not None
+    capture('export-' + theme)
+    if theme != 'light':
+        shell('input keyevent BACK')
+        return
+    assert any('DeepSeek' in n.get('text', '') for n in tree.iter())
+    tap(label(tree, 'Select all'))
+    tree = screen()
+    assert label(tree, 'Export').get('enabled') == 'false'
+    tap(label(tree, 'Personal dictionary'))
+    tree = screen()
+    assert not any('DeepSeek' in n.get('text', '') for n in tree.iter())
+    tap(label(tree, 'Export'))
+    tap(label(screen(), 'Save'))
+    time.sleep(1)
+    path = '/sdcard/Download/anji-backup.json'
+    backup = json.loads(shell('cat ' + path))
+    assert set(backup['sections']) == {'dictionary'}
+    words = backup['sections']['dictionary']['words']
+    assert [w['word'] for w in words] == ['sunbeam']
+    words[0]['word'] = 'moonlight'
+    sp.run(['adb', 'shell', 'cat > ' + path], input=json.dumps(backup).encode(), check=True)
+    tap(scroll_to('Import'))
+    tree = screen()
+    if label(tree, 'anji-backup.json') is None:
+        roots = next((node for node in tree.iter() if node.get('content-desc') in ('Show roots', 'Open navigation drawer')), None)
+        if roots is not None:
+            tap(roots)
+        else:
+            shell('input swipe 1 800 750 800 350')
+        drawer = screen()
+        downloads = label(drawer, 'Downloads')
+        if downloads is not None:
+            tap(downloads)
+        tree = screen()
+    tap(label(tree, 'anji-backup.json'))
+    tree = screen()
+    capture('import-' + theme)
+    assert label(tree, 'Personal dictionary') is not None and label(tree, 'Plugin settings') is None
+    tap(label(tree, 'Import'))
+    start()
+    saved = json.loads(shell('cat ' + root + '/files/personal_dictionary.json'))
+    assert [w['word'] for w in saved['words']] == ['moonlight']
+    assert ET.fromstring(shell('cat '+prefs)).find("int[@name='vibration_strength']").get('value') == '61'
+
+
 def exercise():
     assert ET.fromstring(shell('cat '+prefs)).find("int[@name='vibration_strength']").get('value') == '61'
     assert 'sunbeam' in shell('cat '+root+'/files/personal_dictionary.json')
@@ -102,6 +172,7 @@ def exercise():
         tap(item)
         tree=screen()
         assert 'sunbeam' in ET.tostring(tree, encoding='unicode')
+        assert label(tree, 'Export') is None and label(tree, 'Import') is None
         shell('ime enable '+ime)
         shell('ime set '+ime)
         time.sleep(2)
@@ -113,6 +184,7 @@ def exercise():
         assert 'mInputShown=true' in state or 'mIsInputViewShown=true' in state
         capture('screenshot-'+theme)
         shell('input keyevent BACK')
+        exercise_data(theme)
     shell('settings put system font_scale 1.3')
     shell('wm size 900x1800')
     time.sleep(2)
@@ -127,6 +199,7 @@ def exercise():
     start()
     capture('russian-large')
     assert any(n.get('text')=='Оформление' for n in screen().iter())
+    exercise_data('russian-large')
     assert 'Process: '+app+', PID:' not in shell('logcat -b crash -d')
 
 

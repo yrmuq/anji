@@ -2,6 +2,7 @@ package com.yrmuq.anji.ui
 
 import android.content.ComponentName
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
@@ -28,6 +29,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.animation.PathInterpolator
 import android.view.inputmethod.InputMethodManager
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -54,7 +56,9 @@ import com.yrmuq.anji.core.personal.PersonalDictionary
 import com.yrmuq.anji.core.plugin.PromptPreset
 import com.yrmuq.anji.core.typing.AdaptiveTouchProfile
 import com.yrmuq.anji.core.typing.WordReplacementRule
+import com.yrmuq.anji.data.AnjiBackup
 import com.yrmuq.anji.data.AnjiPreferences
+import com.yrmuq.anji.data.BackupSection
 import com.yrmuq.anji.data.AppLanguageMode
 import com.yrmuq.anji.data.AppThemeMode
 import com.yrmuq.anji.data.DictionaryRepository
@@ -62,6 +66,7 @@ import com.yrmuq.anji.data.KeyboardSettings
 import com.yrmuq.anji.data.UpdateCheckResult
 import com.yrmuq.anji.data.UpdateChecker
 import com.yrmuq.anji.ime.KeySoundEngine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -80,6 +85,7 @@ private enum class SettingsScreen {
 class SettingsActivity : AppCompatActivity() {
 
     companion object {
+        private const val STATE_EXPORT = "anji_export_sections"
         private const val STATE_SCREEN = "anji_settings_screen"
         private const val STATE_DS_EDITING = "anji_ds_editing"
         private const val REPOSITORY_URL = "https://github.com/yrmuq/anji"
@@ -151,53 +157,52 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
-    private val exportPersonalLauncher =
-        registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
-            if (uri == null) return@registerForActivityResult
-            lifecycleScope.launch(Dispatchers.IO) {
-                try {
-                    val json = personalDict.exportJson()
-                    contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
-                        ?: throw IllegalStateException("Output unavailable")
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(this@SettingsActivity, R.string.toast_backup_exported, Toast.LENGTH_SHORT).show()
-                    }
-                } catch (_: Exception) {
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(this@SettingsActivity, getString(R.string.toast_error_code, AnjiErrorCode.BACKUP_EXPORT.code), Toast.LENGTH_LONG).show()
-                    }
-                }
-            }
-        }
+    private var pendingExport = emptySet<BackupSection>()
 
-    private val importPersonalLauncher =
-        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-            if (uri == null) return@registerForActivityResult
-            lifecycleScope.launch(Dispatchers.IO) {
-                try {
-                    val text = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                        ?: throw IllegalStateException("Empty file")
-                    personalDict.importJson(text, merge = true)
-                    preferences.savePersonalDictionary(personalDict)
-                    withContext(Dispatchers.Main) {
-                        refreshPersonalList()
-                        Toast.makeText(this@SettingsActivity, R.string.toast_backup_imported, Toast.LENGTH_SHORT).show()
-                    }
-                } catch (e: AnjiException) {
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(
-                            this@SettingsActivity,
-                            getString(R.string.toast_error_code, e.errorCode.code),
-                            Toast.LENGTH_LONG,
-                        ).show()
-                    }
-                } catch (_: Exception) {
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(this@SettingsActivity, getString(R.string.toast_error_code, AnjiErrorCode.BACKUP_IMPORT.code), Toast.LENGTH_LONG).show()
-                    }
-                }
+    private val exportLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val selected = pendingExport
+        pendingExport = emptySet()
+        if (uri != null && selected.isNotEmpty()) {
+            backupTask(AnjiErrorCode.BACKUP_EXPORT, {
+                val data = preferences.snapshot(selected).encode()
+                checkNotNull(contentResolver.openOutputStream(uri, "wt")).use { it.write(data) }
+            }) {
+                Toast.makeText(this, R.string.toast_backup_exported, Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    private val importLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            backupTask(AnjiErrorCode.BACKUP_IMPORT, {
+                checkNotNull(contentResolver.openInputStream(uri)).use { AnjiBackup.read(it) }
+            }) { showBackupDialog(it) }
+        }
+    }
+
+    private fun <T> backupTask(error: AnjiErrorCode, task: () -> T, done: (T) -> Unit) {
+        lifecycleScope.launch {
+            val result = try {
+                withContext(Dispatchers.IO) { task() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val code = (e as? AnjiException)?.errorCode ?: error
+                val message = when (code) {
+                    AnjiErrorCode.BACKUP_FORMAT -> R.string.backup_invalid
+                    AnjiErrorCode.BACKUP_SIZE -> R.string.backup_too_large
+                    AnjiErrorCode.BACKUP_EXPORT -> R.string.backup_write_failed
+                    AnjiErrorCode.BACKUP_IMPORT -> R.string.backup_read_failed
+                    else -> R.string.backup_restore_failed
+                }
+                Toast.makeText(this@SettingsActivity, getString(message, code.code), Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            done(result)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         preferences = AnjiPreferences(this)
@@ -214,6 +219,9 @@ class SettingsActivity : AppCompatActivity() {
         applyWindowChrome()
 
         personalDict = runCatching { preferences.loadPersonalDictionary() }.getOrDefault(PersonalDictionary())
+        savedInstanceState?.getStringArray(STATE_EXPORT)?.let { keys ->
+            pendingExport = BackupSection.entries.filterTo(mutableSetOf()) { it.key in keys }
+        }
         savedInstanceState?.getString(STATE_SCREEN)?.let { saved ->
             currentScreen = runCatching { SettingsScreen.valueOf(saved) }.getOrDefault(SettingsScreen.MAIN)
         }
@@ -265,6 +273,7 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putStringArray(STATE_EXPORT, pendingExport.map { it.key }.toTypedArray())
         outState.putString(STATE_SCREEN, currentScreen.name)
         outState.putBoolean(STATE_DS_EDITING, deepSeekEditingConnection)
     }
@@ -432,6 +441,7 @@ class SettingsActivity : AppCompatActivity() {
         mainContainer.addView(buildTypingCard())
         mainContainer.addView(buildDictionariesCard())
         mainContainer.addView(buildPluginsCard())
+        mainContainer.addView(buildDataCard())
         mainContainer.addView(buildAboutCard())
     }
 
@@ -884,6 +894,105 @@ class SettingsActivity : AppCompatActivity() {
                 ).apply { topMargin = dp(6) }
             }
         )
+    }
+
+    private fun buildDataCard(): View = AnjiUiComponents.makeCard(this, palette, getString(R.string.cat_data)) { box ->
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun button(label: Int, action: () -> Unit) {
+            val view = AnjiUiComponents.makePillButton(this, palette, getString(label), PillButtonVariant.SECONDARY, action)
+            row.addView(view, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (row.childCount > 0) marginStart = dp(10)
+            })
+        }
+        button(R.string.btn_import) { importLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }
+        button(R.string.btn_export) { showBackupDialog() }
+        box.addView(row)
+    }
+
+    private fun showBackupDialog(backup: AnjiBackup? = null) {
+        val available = backup?.sections ?: BackupSection.entries.toSet()
+        val selected = available.toMutableSet()
+        val boxes = mutableMapOf<BackupSection, CheckBox>()
+        val warning = TextView(this).apply {
+            setTextColor(palette.text)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setPadding(0, 0, 0, dp(8))
+            setText(if (backup == null) R.string.backup_key_warning else R.string.backup_replace_warning)
+        }
+        fun choice(label: Int) = CheckBox(this).apply {
+            setText(label)
+            setTextColor(palette.text)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            minHeight = dp(48)
+            buttonTintList = ColorStateList.valueOf(palette.accent)
+            isChecked = true
+        }
+        val all = choice(R.string.backup_all)
+        lateinit var confirm: TextView
+        fun refresh() {
+            confirm.isEnabled = selected.isNotEmpty()
+            confirm.alpha = if (confirm.isEnabled) 1f else 0.45f
+            all.isChecked = selected.size == available.size
+            warning.visibility = if (backup != null || BackupSection.PLUGINS in selected) View.VISIBLE else View.GONE
+        }
+        confirm = showStyledDialog(
+            titleText = getString(if (backup == null) R.string.backup_export_title else R.string.backup_import_title),
+            positiveLabel = getString(if (backup == null) R.string.btn_export else R.string.btn_import),
+            positiveVariant = if (backup == null) PillButtonVariant.PRIMARY else PillButtonVariant.DANGER,
+            scrollBody = true,
+            populateBody = { body ->
+                body.addView(warning)
+                if (available.size > 1) body.addView(all)
+                for (section in available) {
+                    val label = when (section) {
+                        BackupSection.REPLACEMENTS -> R.string.backup_replacements
+                        BackupSection.DICTIONARY -> R.string.backup_dictionary
+                        BackupSection.PLUGINS -> R.string.backup_plugins
+                        BackupSection.APP -> R.string.backup_app
+                        BackupSection.TOUCH -> R.string.backup_touch
+                        BackupSection.EMOJI -> R.string.backup_emoji
+                    }
+                    val box = choice(label)
+                    box.setOnClickListener {
+                        if (box.isChecked) selected.add(section) else selected.remove(section)
+                        refresh()
+                    }
+                    boxes[section] = box
+                    body.addView(box)
+                }
+                all.setOnClickListener {
+                    selected.clear()
+                    if (all.isChecked) selected.addAll(available)
+                    boxes.values.forEach { it.isChecked = all.isChecked }
+                    refresh()
+                }
+            },
+            onConfirm = {
+                if (backup == null) {
+                    pendingExport = selected.toSet()
+                    exportLauncher.launch("anji-backup.json")
+                } else {
+                    restoreBackup(backup, selected.toSet())
+                }
+            },
+        )
+        refresh()
+    }
+
+    private fun restoreBackup(backup: AnjiBackup, selected: Set<BackupSection>) {
+        backupTask(AnjiErrorCode.BACKUP_RESTORE, { preferences.restore(backup, selected) }) { restored ->
+            val previous = settings
+            settings = restored
+            if (BackupSection.PLUGINS in selected) deepSeekEditingConnection = !settings.deepSeek.hasConnectionDetails
+            Toast.makeText(this, R.string.toast_backup_imported, Toast.LENGTH_SHORT).show()
+            if (previous.appLanguage != settings.appLanguage) applyAppLanguage(settings.appLanguage)
+            if (previous.themeMode != settings.themeMode) applyThemeMode(settings.themeMode)
+            if (previous.dynamicColorEnabled != settings.dynamicColorEnabled || previous.themeMode != settings.themeMode) {
+                recreate()
+            } else {
+                renderMainPage()
+            }
+        }
     }
 
     // --- Section: About (1/3 logo left, 2/3 text right) ---
@@ -1474,54 +1583,15 @@ class SettingsActivity : AppCompatActivity() {
                 }
                 box.addView(personalSearchInput)
 
-                val actionRow = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                    ).apply { bottomMargin = dp(10) }
-                }
-                actionRow.addView(
+                box.addView(
                     AnjiUiComponents.makePillButton(
-                        context = this,
-                        palette = palette,
-                        label = getString(R.string.btn_add_word),
-                        variant = PillButtonVariant.PRIMARY,
-                    ) {
-                        showAddPersonalWordDialog()
-                    }.apply {
-                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                            marginEnd = dp(6)
-                        }
+                        this, palette, getString(R.string.btn_add_word), PillButtonVariant.PRIMARY,
+                    ) { showAddPersonalWordDialog() }.apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+                        ).apply { bottomMargin = dp(10) }
                     }
                 )
-                actionRow.addView(
-                    AnjiUiComponents.makePillButton(
-                        context = this,
-                        palette = palette,
-                        label = getString(R.string.btn_export),
-                        variant = PillButtonVariant.SECONDARY,
-                    ) {
-                        exportPersonalLauncher.launch("anji-personal-dictionary.json")
-                    }.apply {
-                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                            marginEnd = dp(6)
-                        }
-                    }
-                )
-                actionRow.addView(
-                    AnjiUiComponents.makePillButton(
-                        context = this,
-                        palette = palette,
-                        label = getString(R.string.btn_import),
-                        variant = PillButtonVariant.SECONDARY,
-                    ) {
-                        importPersonalLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                    }.apply {
-                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                    }
-                )
-                box.addView(actionRow)
 
                 personalListContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
                 box.addView(personalListContainer)
@@ -1694,7 +1764,8 @@ class SettingsActivity : AppCompatActivity() {
         positiveVariant: PillButtonVariant,
         populateBody: (LinearLayout) -> Unit,
         onConfirm: () -> Unit,
-    ) {
+        scrollBody: Boolean = false,
+    ): TextView {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val p = dp(18)
@@ -1720,7 +1791,13 @@ class SettingsActivity : AppCompatActivity() {
             ).apply { bottomMargin = dp(16) }
         }
         populateBody(body)
-        root.addView(body)
+        if (scrollBody) {
+            root.addView(ScrollView(this).apply { addView(body) }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
+            ))
+        } else {
+            root.addView(body)
+        }
 
         val dialog = AlertDialog.Builder(this)
             .setView(root)
@@ -1746,19 +1823,14 @@ class SettingsActivity : AppCompatActivity() {
                 ).apply { marginEnd = dp(8) }
             }
         )
-        buttons.addView(
-            AnjiUiComponents.makePillButton(
-                context = this,
-                palette = palette,
-                label = positiveLabel,
-                variant = positiveVariant,
-            ) {
-                onConfirm()
-                dialog.dismiss()
-            }
-        )
+        val confirm = AnjiUiComponents.makePillButton(this, palette, positiveLabel, positiveVariant) {
+            onConfirm()
+            dialog.dismiss()
+        }
+        buttons.addView(confirm)
         root.addView(buttons)
         dialog.show()
+        return confirm
     }
 
     // --- Helpers ---
