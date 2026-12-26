@@ -2,9 +2,7 @@ package com.yrmuq.anji.data
 
 import android.content.Context
 import com.yrmuq.anji.core.dict.AospBinaryDict
-import com.yrmuq.anji.core.dict.HunspellOverlayDict
 import com.yrmuq.anji.core.dict.TrieDictionary
-import java.util.Properties
 import java.util.concurrent.ConcurrentHashMap
 
 data class InstalledDictionaryInfo(
@@ -16,9 +14,6 @@ data class InstalledDictionaryInfo(
 class DictionaryRepository(context: Context) {
     private val appContext = context.applicationContext
     private val loadedCache = ConcurrentHashMap<String, TrieDictionary>()
-    private val overlayCache = ConcurrentHashMap<String, HunspellOverlayDict>()
-    @Volatile
-    private var libreOfficeUpdatedEpochCached: Long? = null
 
     companion object {
         private val BUNDLED_LOCALES = listOf("ru", "en")
@@ -40,47 +35,8 @@ class DictionaryRepository(context: Context) {
         }
     }
 
-    fun getOverlayDictionary(locale: String): HunspellOverlayDict? {
-        val loc = locale.lowercase()
-        overlayCache[loc]?.let { return it }
-
-        val dicPath = "dictionaries/libreoffice_$loc.dic"
-        val affPath = "dictionaries/libreoffice_$loc.aff"
-        val updatedAt = readLibreOfficeUpdatedEpoch()
-        return try {
-            appContext.assets.open(dicPath).use { dicStream ->
-                appContext.assets.open(affPath).use { affStream ->
-                    HunspellOverlayDict.parse(
-                        dicStream = dicStream,
-                        affStream = affStream,
-                        locale = loc,
-                        updatedAtEpochSeconds = updatedAt,
-                    )
-                }
-            }.also {
-                overlayCache[loc] = it
-            }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    fun readLibreOfficeUpdatedEpoch(): Long {
-        libreOfficeUpdatedEpochCached?.let { return it }
-        val parsed = runCatching {
-            appContext.assets.open("dictionaries/libreoffice_meta.properties").use { stream ->
-                Properties().apply { load(stream) }
-                    .getProperty("updatedEpochSeconds")
-                    ?.trim()
-                    ?.toLongOrNull() ?: 0L
-            }
-        }.getOrDefault(0L)
-        libreOfficeUpdatedEpochCached = parsed
-        return parsed
-    }
-
     fun listInstalled(): List<InstalledDictionaryInfo> {
-        val result = ArrayList<InstalledDictionaryInfo>(3)
+        val result = ArrayList<InstalledDictionaryInfo>(BUNDLED_LOCALES.size)
         for (loc in BUNDLED_LOCALES) {
             val title = when (loc) {
                 "ru" -> "Русский"
@@ -100,16 +56,6 @@ class DictionaryRepository(context: Context) {
             }
             result.add(InstalledDictionaryInfo(id = loc, displayTitle = title, updatedAtEpochSeconds = updatedAt))
         }
-
-        // 3rd row: LibreOffice overlay dictionary update date
-        val loUpdated = readLibreOfficeUpdatedEpoch()
-        result.add(
-            InstalledDictionaryInfo(
-                id = "libreoffice",
-                displayTitle = "LibreOffice",
-                updatedAtEpochSeconds = loUpdated,
-            )
-        )
         return result
     }
 }

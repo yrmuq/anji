@@ -16,7 +16,13 @@ import android.os.VibratorManager
 import android.provider.Settings
 import android.text.Editable
 import android.text.InputType
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.TextPaint
 import android.text.TextWatcher
+import android.text.method.LinkMovementMethod
+import android.text.style.ClickableSpan
+import android.text.style.ForegroundColorSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -28,6 +34,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.BackEventCompat
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -63,6 +70,7 @@ import java.util.UUID
 private enum class SettingsScreen {
     MAIN,
     PERSONAL_DICTIONARY,
+    PROMPT_PRESETS,
 }
 
 class SettingsActivity : AppCompatActivity() {
@@ -70,6 +78,7 @@ class SettingsActivity : AppCompatActivity() {
     companion object {
         private const val STATE_SCREEN = "anji_settings_screen"
         private const val STATE_DS_EDITING = "anji_ds_editing"
+        private const val REPOSITORY_URL = "https://github.com/yrmuq/anji"
     }
 
     private lateinit var preferences: AnjiPreferences
@@ -88,7 +97,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var screenHost: FrameLayout
     private lateinit var mainScroll: ScrollView
     private lateinit var mainContainer: LinearLayout
-    private var personalOverlayScroll: ScrollView? = null
+    private var subScreenOverlayScroll: ScrollView? = null
     private var lastInsets = androidx.core.graphics.Insets.NONE
 
     private var deepSeekConnectionContainer: LinearLayout? = null
@@ -99,6 +108,43 @@ class SettingsActivity : AppCompatActivity() {
     private var presetsListContainer: LinearLayout? = null
 
     private val slideInterpolator = PathInterpolator(0.22f, 1f, 0.36f, 1f)
+
+    // Enabled strictly while inside a nested sub-screen so system swipe-back returns to Main Settings
+    // instead of minimizing the app, while Main Settings still lets Android handle normal back-to-home.
+    private val subScreenBackCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackProgressed(backEvent: BackEventCompat) {
+            val overlay = subScreenOverlayScroll ?: return
+            val w = screenHost.width.takeIf { it > 0 }?.toFloat() ?: resources.displayMetrics.widthPixels.toFloat()
+            val progress = backEvent.progress.coerceIn(0f, 1f)
+            overlay.translationX = w * progress * 0.42f
+            mainScroll.translationX = -w * 0.22f * (1f - progress * 0.6f)
+            mainScroll.alpha = 0.6f + 0.4f * (progress * 0.6f)
+        }
+
+        override fun handleOnBackCancelled() {
+            val overlay = subScreenOverlayScroll ?: return
+            val w = screenHost.width.takeIf { it > 0 }?.toFloat() ?: resources.displayMetrics.widthPixels.toFloat()
+            overlay.animate()
+                .translationX(0f)
+                .setDuration(180L)
+                .setInterpolator(slideInterpolator)
+                .start()
+            mainScroll.animate()
+                .translationX(-w * 0.22f)
+                .alpha(0.6f)
+                .setDuration(180L)
+                .setInterpolator(slideInterpolator)
+                .start()
+        }
+
+        override fun handleOnBackPressed() {
+            if (currentScreen != SettingsScreen.MAIN) {
+                closeSubScreen(animated = true)
+            } else {
+                isEnabled = false
+            }
+        }
+    }
 
     private val exportPersonalLauncher =
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
@@ -197,28 +243,16 @@ class SettingsActivity : AppCompatActivity() {
             )
             lastInsets = bars
             mainScroll.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            personalOverlayScroll?.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            subScreenOverlayScroll?.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
 
-        onBackPressedDispatcher.addCallback(
-            this,
-            object : OnBackPressedCallback(true) {
-                override fun handleOnBackPressed() {
-                    if (currentScreen == SettingsScreen.PERSONAL_DICTIONARY) {
-                        closePersonalDictionary(animated = true)
-                    } else {
-                        isEnabled = false
-                        onBackPressedDispatcher.onBackPressed()
-                    }
-                }
-            },
-        )
+        onBackPressedDispatcher.addCallback(this, subScreenBackCallback)
 
         setContentView(screenHost)
         renderMainPage()
-        if (currentScreen == SettingsScreen.PERSONAL_DICTIONARY) {
-            openPersonalDictionary(animated = false)
+        if (currentScreen != SettingsScreen.MAIN) {
+            openSubScreen(currentScreen, animated = false)
         }
         checkForAppUpdateAsync()
     }
@@ -232,11 +266,13 @@ class SettingsActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         personalDict = runCatching { preferences.loadPersonalDictionary() }.getOrDefault(personalDict)
+        subScreenBackCallback.isEnabled = currentScreen != SettingsScreen.MAIN
         val enabledNow = isKeyboardEnabled()
         if (lastKnownEnabled != null && lastKnownEnabled != enabledNow) {
             renderMainPage()
         }
         refreshPersonalList()
+        refreshPresetsList()
     }
 
     override fun onDestroy() {
@@ -271,9 +307,14 @@ class SettingsActivity : AppCompatActivity() {
 
     // --- Slide Navigation (Right-to-Left open, Left-to-Right return) ---
 
-    private fun openPersonalDictionary(animated: Boolean) {
-        personalOverlayScroll?.let { screenHost.removeView(it) }
-        currentScreen = SettingsScreen.PERSONAL_DICTIONARY
+    private fun openSubScreen(screen: SettingsScreen, animated: Boolean) {
+        if (screen == SettingsScreen.MAIN) return
+        subScreenOverlayScroll?.let { screenHost.removeView(it) }
+        personalListContainer = null
+        personalSearchInput = null
+        presetsListContainer = null
+        currentScreen = screen
+        subScreenBackCallback.isEnabled = true
 
         val overlayScroll = ScrollView(this).apply {
             clipToPadding = false
@@ -290,9 +331,13 @@ class SettingsActivity : AppCompatActivity() {
             val pad = dp(16)
             setPadding(pad, pad, pad, dp(24))
         }
-        populatePersonalDictionaryContent(overlayContent)
+        when (screen) {
+            SettingsScreen.PERSONAL_DICTIONARY -> populatePersonalDictionaryContent(overlayContent)
+            SettingsScreen.PROMPT_PRESETS -> populatePromptPresetsContent(overlayContent)
+            SettingsScreen.MAIN -> Unit
+        }
         overlayScroll.addView(overlayContent)
-        personalOverlayScroll = overlayScroll
+        subScreenOverlayScroll = overlayScroll
         screenHost.addView(overlayScroll)
 
         if (!animated) {
@@ -317,11 +362,13 @@ class SettingsActivity : AppCompatActivity() {
             .start()
     }
 
-    private fun closePersonalDictionary(animated: Boolean) {
-        val overlay = personalOverlayScroll
+    private fun closeSubScreen(animated: Boolean) {
+        val overlay = subScreenOverlayScroll
         currentScreen = SettingsScreen.MAIN
+        subScreenBackCallback.isEnabled = false
         personalListContainer = null
         personalSearchInput = null
+        presetsListContainer = null
         if (overlay == null) {
             mainScroll.translationX = 0f
             mainScroll.alpha = 1f
@@ -329,7 +376,7 @@ class SettingsActivity : AppCompatActivity() {
         }
         if (!animated) {
             screenHost.removeView(overlay)
-            personalOverlayScroll = null
+            subScreenOverlayScroll = null
             mainScroll.translationX = 0f
             mainScroll.alpha = 1f
             return
@@ -347,8 +394,8 @@ class SettingsActivity : AppCompatActivity() {
             .setInterpolator(slideInterpolator)
             .withEndAction {
                 screenHost.removeView(overlay)
-                if (personalOverlayScroll === overlay) {
-                    personalOverlayScroll = null
+                if (subScreenOverlayScroll === overlay) {
+                    subScreenOverlayScroll = null
                 }
             }
             .start()
@@ -360,7 +407,6 @@ class SettingsActivity : AppCompatActivity() {
         mainContainer.removeAllViews()
         deepSeekConnectionContainer = null
         dictListContainer = null
-        presetsListContainer = null
         versionBadgeView = null
         versionStatusCard = null
 
@@ -377,7 +423,8 @@ class SettingsActivity : AppCompatActivity() {
         mainContainer.addView(buildSoundHapticsCard())
         mainContainer.addView(buildTypingCard())
         mainContainer.addView(buildDictionariesCard())
-        mainContainer.addView(buildDeepSeekCard())
+        mainContainer.addView(buildPluginsCard())
+        mainContainer.addView(buildAboutCard())
     }
 
     // --- Top Block: Enable (when disabled) OR Compact Version Status (when enabled) ---
@@ -654,7 +701,7 @@ class SettingsActivity : AppCompatActivity() {
         )
     }
 
-    // --- Section: Dictionaries (Russian, English, LibreOffice + My Dictionary button) ---
+    // --- Section: Dictionaries (Russian, English + My Dictionary button) ---
 
     private fun buildDictionariesCard(): View = AnjiUiComponents.makeCard(this, palette, getString(R.string.cat_dictionaries)) { box ->
         dictListContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -668,7 +715,7 @@ class SettingsActivity : AppCompatActivity() {
                 label = getString(R.string.section_personal_dict),
                 variant = PillButtonVariant.SECONDARY,
             ) {
-                openPersonalDictionary(animated = true)
+                openSubScreen(SettingsScreen.PERSONAL_DICTIONARY, animated = true)
             }.apply {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -710,9 +757,9 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
-    // --- Section: DeepSeek Plugin ---
+    // --- Section: Plugins (DeepSeek + Prompt Presets sub-screen) ---
 
-    private fun buildDeepSeekCard(): View = AnjiUiComponents.makeCard(this, palette, getString(R.string.section_deepseek)) { box ->
+    private fun buildPluginsCard(): View = AnjiUiComponents.makeCard(this, palette, getString(R.string.cat_plugins)) { box ->
         // Connection wrapper stays hidden while DeepSeek is disabled.
         val connSection = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -832,27 +879,129 @@ class SettingsActivity : AppCompatActivity() {
         })
         box.addView(connSection)
 
-        // Presets list & Add Preset button remain visible even when DeepSeek is disabled.
-        presetsListContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(6), 0, dp(6))
-        }
-        box.addView(presetsListContainer)
-        refreshPresetsList()
-
+        // Prompt presets button opens dedicated sub-screen (available even while DeepSeek is off).
         box.addView(
             AnjiUiComponents.makePillButton(
                 context = this,
                 palette = palette,
-                label = getString(R.string.btn_add_preset),
+                label = getString(R.string.section_prompt_presets),
                 variant = PillButtonVariant.SECONDARY,
             ) {
-                showPresetEditorDialog(existing = null)
+                openSubScreen(SettingsScreen.PROMPT_PRESETS, animated = true)
             }.apply {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(6) }
+            }
+        )
+    }
+
+    // --- Section: About ---
+
+    private fun buildAboutCard(): View = AnjiUiComponents.makeCard(this, palette, getString(R.string.section_about)) { box ->
+        val repoPrefix = getString(R.string.label_about_repository)
+        val githubWord = getString(R.string.label_about_github)
+        val repoSpan = SpannableStringBuilder(repoPrefix).apply {
+            val start = length
+            append(githubWord)
+            setSpan(
+                object : ClickableSpan() {
+                    override fun onClick(widget: View) {
+                        runCatching {
+                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(REPOSITORY_URL)))
+                        }
+                    }
+
+                    override fun updateDrawState(ds: TextPaint) {
+                        ds.color = palette.accent
+                        ds.isUnderlineText = true
+                        ds.isFakeBoldText = true
+                    }
+                },
+                start,
+                length,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
+        }
+        box.addView(TextView(this).apply {
+            text = repoSpan
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            setTextColor(palette.muted)
+            highlightColor = Color.TRANSPARENT
+            movementMethod = LinkMovementMethod.getInstance()
+            setPadding(0, dp(2), 0, dp(6))
+        })
+
+        val licensePrefix = getString(R.string.label_about_license_prefix)
+        val licenseValue = getString(R.string.label_about_license_value)
+        val licenseSpan = SpannableStringBuilder(licensePrefix).apply {
+            val start = length
+            append(licenseValue)
+            setSpan(
+                ForegroundColorSpan(palette.text),
+                start,
+                length,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
+        }
+        box.addView(TextView(this).apply {
+            text = licenseSpan
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            setTextColor(palette.muted)
+            setPadding(0, dp(2), 0, dp(2))
+        })
+    }
+
+    // --- Dedicated Screen: Prompt Presets (Add button on top, list below) ---
+
+    private fun populatePromptPresetsContent(container: LinearLayout) {
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(14) }
+        }
+        header.addView(
+            AnjiBackButton(this, palette) {
+                closeSubScreen(animated = true)
+            }.apply {
+                contentDescription = getString(R.string.cd_back)
+                layoutParams = LinearLayout.LayoutParams(dp(44), dp(40)).apply { marginEnd = dp(12) }
+            }
+        )
+        header.addView(TextView(this).apply {
+            text = getString(R.string.section_prompt_presets)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(palette.text)
+        })
+        container.addView(header)
+
+        container.addView(
+            AnjiUiComponents.makeCard(this, palette, heading = null) { box ->
+                box.addView(
+                    AnjiUiComponents.makePillButton(
+                        context = this,
+                        palette = palette,
+                        label = getString(R.string.btn_add_preset),
+                        variant = PillButtonVariant.PRIMARY,
+                    ) {
+                        showPresetEditorDialog(existing = null)
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                        ).apply { bottomMargin = dp(12) }
+                    }
                 )
+                presetsListContainer = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                }
+                box.addView(presetsListContainer)
+                refreshPresetsList()
             }
         )
     }
@@ -906,14 +1055,32 @@ class SettingsActivity : AppCompatActivity() {
                     label = getString(R.string.btn_delete),
                     variant = PillButtonVariant.DANGER,
                 ) {
-                    updateSettings { s ->
-                        s.copy(deepSeek = s.deepSeek.copy(presets = s.deepSeek.presets.filterNot { it.id == preset.id }))
-                    }
-                    refreshPresetsList()
+                    confirmDeletePreset(preset)
                 }
             )
             container.addView(row)
         }
+    }
+
+    private fun confirmDeletePreset(preset: PromptPreset) {
+        showStyledDialog(
+            titleText = getString(R.string.btn_delete),
+            positiveLabel = getString(R.string.btn_delete),
+            positiveVariant = PillButtonVariant.DANGER,
+            populateBody = { body ->
+                body.addView(TextView(this).apply {
+                    text = getString(R.string.dialog_delete_preset_confirm, preset.name)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    setTextColor(palette.muted)
+                })
+            },
+            onConfirm = {
+                updateSettings { s ->
+                    s.copy(deepSeek = s.deepSeek.copy(presets = s.deepSeek.presets.filterNot { it.id == preset.id }))
+                }
+                refreshPresetsList()
+            },
+        )
     }
 
     private fun showPresetEditorDialog(existing: PromptPreset?) {
@@ -982,7 +1149,7 @@ class SettingsActivity : AppCompatActivity() {
         }
         header.addView(
             AnjiBackButton(this, palette) {
-                closePersonalDictionary(animated = true)
+                closeSubScreen(animated = true)
             }.apply {
                 contentDescription = getString(R.string.cd_back)
                 layoutParams = LinearLayout.LayoutParams(dp(44), dp(40)).apply { marginEnd = dp(12) }

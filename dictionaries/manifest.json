@@ -14,28 +14,5 @@
       "assetName": "main_en.dict",
       "upstreamPath": "dictionaries/main_en_us__experimental.dict"
     }
-  ],
-  "libreOfficeOverlay": {
-    "repository": "https://github.com/LibreOffice/dictionaries.git",
-    "branch": "master",
-    "revision": "79195b017e6d70151337856c59e7d13d311d6630",
-    "fallbackUpdatedEpochSeconds": 1795523889,
-    "rawBaseUrl": "https://raw.githubusercontent.com/LibreOffice/dictionaries",
-    "files": [
-      {
-        "locale": "ru",
-        "dicAsset": "libreoffice_ru.dic",
-        "affAsset": "libreoffice_ru.aff",
-        "dicPath": "ru_RU/ru_RU.dic",
-        "affPath": "ru_RU/ru_RU.aff"
-      },
-      {
-        "locale": "en",
-        "dicAsset": "libreoffice_en.dic",
-        "affAsset": "libreoffice_en.aff",
-        "dicPath": "en/en_US.dic",
-        "affPath": "en/en_US.aff"
-      }
-    ]
-  }
+  ]
 }

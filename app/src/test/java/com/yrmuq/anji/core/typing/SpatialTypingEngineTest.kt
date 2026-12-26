@@ -479,6 +479,12 @@ class SpatialTypingEngineTest {
         assertEquals("Как", decodeRu("Кпк"))
         assertNull(decodeRu("КПК"))
 
+        // Adjacent neighbor typo "асе" -> "все" (legacy corpus slang must not block everyday "все"),
+        // while normal everyday words like "гад" stay untouched.
+        assertEquals("все", decodeRu("асе"))
+        assertEquals("Все", decodeRu("Асе"))
+        assertNull(decodeRu("гад"))
+
         // Genuine non-dictionary words must stay untouched
         assertNull(decodeRu("фывапрол"))
         assertNull(decodeRu("анжиклава"))

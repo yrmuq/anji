@@ -7,6 +7,7 @@
     <string name="cat_appearance">Оформление</string>
     <string name="cat_sound_haptics">Звук и вибрация</string>
     <string name="cat_dictionaries">Словари</string>
+    <string name="cat_plugins">Плагины</string>
 
     <string name="section_setup">Клавиатура</string>
     <string name="btn_enable_ime">Включить</string>
@@ -44,7 +45,8 @@
     <string name="dict_updated_unknown">Встроен</string>
 
     <string name="section_deepseek">DeepSeek</string>
-    <string name="label_deepseek_enable">Включить DeepSeek</string>
+    <string name="label_deepseek_enable">DeepSeek</string>
+    <string name="section_prompt_presets">Промт пресеты</string>
     <string name="hint_server_url">Адрес сервера (https://api.deepseek.com/chat/completions)</string>
     <string name="hint_api_key">API-ключ</string>
     <string name="hint_model">Модель (например, deepseek-flash)</string>
@@ -52,9 +54,16 @@
     <string name="btn_edit_connection">Редактировать</string>
     <string name="toast_saved">Сохранено</string>
     <string name="label_presets_empty">Пресетов пока нет</string>
-    <string name="btn_add_preset">Добавить пресет</string>
+    <string name="btn_add_preset">Добавить</string>
     <string name="hint_preset_name">Название</string>
     <string name="hint_preset_prompt">Промт</string>
+    <string name="dialog_delete_preset_confirm">Удалить пресет «%1$s»?</string>
+
+    <string name="section_about">О программе</string>
+    <string name="label_about_repository">Репозиторий: </string>
+    <string name="label_about_github">GitHub</string>
+    <string name="label_about_license_prefix">Лицензия: </string>
+    <string name="label_about_license_value">GPL-3.0</string>
 
     <string name="label_material_you">Material You</string>
     <string name="label_theme">Тема</string>

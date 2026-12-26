@@ -6,7 +6,7 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Track pinned Helium314/aosp-dictionaries and LibreOffice/dictionaries revisions in dictionaries/manifest.json",
+      "description": "Track pinned Helium314/aosp-dictionaries revision in dictionaries/manifest.json",
       "managerFilePatterns": [
         "/^dictionaries/manifest\\.json$/"
       ],

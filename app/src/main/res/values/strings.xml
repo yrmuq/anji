@@ -7,6 +7,7 @@
     <string name="cat_appearance">Appearance</string>
     <string name="cat_sound_haptics">Sound &amp; Vibration</string>
     <string name="cat_dictionaries">Dictionaries</string>
+    <string name="cat_plugins">Plugins</string>
 
     <string name="section_setup">Keyboard</string>
     <string name="btn_enable_ime">Enable</string>
@@ -44,7 +45,8 @@
     <string name="dict_updated_unknown">Bundled</string>
 
     <string name="section_deepseek">DeepSeek</string>
-    <string name="label_deepseek_enable">Enable DeepSeek</string>
+    <string name="label_deepseek_enable">DeepSeek</string>
+    <string name="section_prompt_presets">Prompt presets</string>
     <string name="hint_server_url">Server URL (https://api.deepseek.com/chat/completions)</string>
     <string name="hint_api_key">API Key</string>
     <string name="hint_model">Model (e.g. deepseek-flash)</string>
@@ -52,9 +54,16 @@
     <string name="btn_edit_connection">Edit</string>
     <string name="toast_saved">Saved</string>
     <string name="label_presets_empty">No presets yet</string>
-    <string name="btn_add_preset">Add preset</string>
+    <string name="btn_add_preset">Add</string>
     <string name="hint_preset_name">Name</string>
     <string name="hint_preset_prompt">Prompt</string>
+    <string name="dialog_delete_preset_confirm">Delete preset “%1$s”?</string>
+
+    <string name="section_about">About</string>
+    <string name="label_about_repository">Repository: </string>
+    <string name="label_about_github">GitHub</string>
+    <string name="label_about_license_prefix">License: </string>
+    <string name="label_about_license_value">GPL-3.0</string>
 
     <string name="label_material_you">Material You</string>
     <string name="label_theme">Theme</string>

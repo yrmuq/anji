@@ -1,6 +1,5 @@
 package com.yrmuq.anji.core.typing
 
-import com.yrmuq.anji.core.dict.HunspellOverlayDict
 import com.yrmuq.anji.core.dict.TrieDictionary
 import com.yrmuq.anji.core.errors.AnjiErrorCode
 import com.yrmuq.anji.core.errors.AnjiException
@@ -315,7 +314,6 @@ class SpatialBeamDecoder {
         personalDictionary: PersonalDictionary,
         previousWord: String?,
         mode: AutocorrectMode = AutocorrectMode.ABYSS,
-        overlayDictionary: HunspellOverlayDict? = null,
     ): TypingPredictions {
         if (literalWord.isEmpty() || touches.isEmpty()) {
             return TypingPredictions(emptyList(), null, null)
@@ -398,9 +396,8 @@ class SpatialBeamDecoder {
         }
 
         val literalFreq = dictionary?.lookupFrequency(literalWord) ?: 0
-        val literalInOverlay = overlayDictionary?.contains(literalWord) == true
         val literalInPersonal = personalDictionary.contains(literalWord, loc)
-        val literalIsKnown = ((literalFreq > 0 || literalInOverlay) && !personalDictionary.isBlocked(literalWord, loc)) || literalInPersonal
+        val literalIsKnown = (literalFreq > 0 && !personalDictionary.isBlocked(literalWord, loc)) || literalInPersonal
 
         val sorted = candidates.values
             .filter { it.word.length in minAllowedLen..maxAllowedLen && it.word.none { ch -> ch.isWhitespace() } }
@@ -408,7 +405,7 @@ class SpatialBeamDecoder {
         val top = sorted.firstOrNull()
         val literalCandidate = candidates[literalWord.lowercase()]
 
-        var autocorrectWord = chooseAutocorrectAbyss(
+        val autocorrectWord = chooseAutocorrectAbyss(
             literalWord = literalWord,
             literalIsKnown = literalIsKnown,
             literalInPersonal = literalInPersonal,
@@ -421,9 +418,6 @@ class SpatialBeamDecoder {
             minAllowedLen = minAllowedLen,
             maxAllowedLen = maxAllowedLen,
         )
-        if (autocorrectWord == null && !literalIsKnown && overlayDictionary != null && mode == AutocorrectMode.ABYSS) {
-            autocorrectWord = overlayDictionary.findCloseNeighborCorrection(literalWord, geometry)
-        }
 
         // Build final 3-slot suggestion bar (center primary, left/right alternatives)
         val finalSuggestions = ArrayList<SuggestionCandidate>(3)
@@ -862,7 +856,7 @@ class SpatialBeamDecoder {
         } else {
             0
         }
-        if (!literalInPersonal && !literalIsAllCaps && effectiveLiteralFreq in 1..45) {
+        if (!literalInPersonal && !literalIsAllCaps && effectiveLiteralFreq in 1..55) {
             val rareOverride = findUltraCommonNeighborOverride(
                 literalWord = literalWord,
                 literalFreq = effectiveLiteralFreq,
@@ -926,7 +920,8 @@ class SpatialBeamDecoder {
 
             // Require lowercase frequency so capitalized-only proper nouns never hijack lowercase words.
             val candFreq = dictionary.lookupFrequency(lowerW)
-            if (candFreq >= 130 && candFreq >= literalFreq * 3.5 && candFreq > bestFreq) {
+            val minCandFreq = if (literalFreq > 45) 150 else 130
+            if (candFreq >= minCandFreq && candFreq >= literalFreq * 3.0 && candFreq > bestFreq) {
                 bestFreq = candFreq
                 bestWord = w
             }

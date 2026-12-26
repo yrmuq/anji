@@ -104,6 +104,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     private var isPluginBusy = false
     private var isToolbarExpanded = false
     private var ignoreSelectionResetUntilMs = 0L
+    private var lastKeyTapMs = 0L
     private var editorHasComposingSpan = false
     private var activeEnterIcon = EnterKeyIcon.NEWLINE
     private var activeEnterActionId = EditorInfo.IME_ACTION_NONE
@@ -150,13 +151,11 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         activePack = languageRegistry.get(settings.activeLocale)
         preferences.registerListener(prefListener)
 
-        // Preload RU and EN dictionaries + LibreOffice overlays off main thread so typing is instant.
+        // Preload RU and EN dictionaries off main thread so typing is instant.
         scope.launch(Dispatchers.IO) {
             dictionaryRepo.getDictionary(activePack.code)
-            dictionaryRepo.getOverlayDictionary(activePack.code)
             val other = languageRegistry.nextAfter(activePack.code)
             dictionaryRepo.getDictionary(other.code)
-            dictionaryRepo.getOverlayDictionary(other.code)
         }
     }
 
@@ -406,21 +405,38 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         candidatesEnd: Int,
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
-        val withinInternalWindow = SystemClock.uptimeMillis() < ignoreSelectionResetUntilMs && newSelStart == newSelEnd
-        if (composingText.isNotEmpty() && !withinInternalWindow) {
-            val selectionCreated = newSelStart != newSelEnd
-            val composingClearedExternally = candidatesStart == -1 && candidatesEnd == -1
-            val cursorLeftComposing = candidatesStart >= 0 && (newSelStart < candidatesStart || newSelStart > candidatesEnd)
-            if (selectionCreated || cursorLeftComposing) {
+        val selectionCreated = newSelStart != newSelEnd
+        val cursorLeftComposing = candidatesStart >= 0 && (newSelStart < candidatesStart || newSelStart > candidatesEnd)
+        val withinInternalWindow = SystemClock.uptimeMillis() < ignoreSelectionResetUntilMs && !selectionCreated
+
+        // Always close any stale composing span when the cursor leaves it or a selection starts,
+        // even inside the internal-edit window, so typing elsewhere never jumps back to the old word.
+        if (selectionCreated || cursorLeftComposing) {
+            currentInputConnection?.finishComposingText()
+            if (composingText.isNotEmpty() || lastAutoCorrection != null || pendingIdleSaveWord != null) {
                 resetComposingState(clearPreviousWord = false)
+                lastAutoCorrection = null
+                pendingIdleSaveWord = null
+                revertedUnknownWord = null
                 refreshSuggestionsAsync()
-            } else if (composingClearedExternally) {
-                // Keep tracking the word if the app dropped its visual composing span while the cursor stayed on the word.
+            }
+            syncAutoShift(currentInputConnection)
+            return
+        }
+
+        if (composingText.isNotEmpty() && !withinInternalWindow) {
+            val composingClearedExternally = candidatesStart == -1 && candidatesEnd == -1
+            if (composingClearedExternally) {
+                val cursorJumped = oldSelStart >= 0 && newSelStart >= 0 && kotlin.math.abs(newSelStart - oldSelStart) > 2
                 val before = currentInputConnection?.getTextBeforeCursor(composingText.length + 2, 0)?.toString().orEmpty()
-                if (before.endsWith(composingText.toString())) {
+                if (!cursorJumped && before.endsWith(composingText.toString())) {
                     editorHasComposingSpan = false
                 } else {
+                    currentInputConnection?.finishComposingText()
                     resetComposingState(clearPreviousWord = false)
+                    lastAutoCorrection = null
+                    pendingIdleSaveWord = null
+                    revertedUnknownWord = null
                     refreshSuggestionsAsync()
                 }
             }
@@ -639,7 +655,6 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                 refreshSuggestionsAsync()
                 scope.launch(Dispatchers.IO) {
                     dictionaryRepo.getDictionary(activePack.code)
-                    dictionaryRepo.getOverlayDictionary(activePack.code)
                 }
             }
             KeyAction.BACKSPACE -> handleBackspaceTap(ic)
@@ -666,6 +681,8 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         val ic = currentInputConnection ?: return
         pendingIdleSaveWord = null
         revertedUnknownWord = null
+        detachStaleComposingIfCursorMoved(ic)
+
         if (composingText.isNotEmpty()) {
             if (deleteWord) {
                 val len = composingText.length
@@ -801,11 +818,14 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             markInternalEditWindow()
             ic.beginBatchEdit()
             try {
-                // If continuing an existing word (e.g. after partial deletion), absorb all contiguous letters before cursor up to first space.
-                if (composingText.isEmpty()) {
-                    absorbAdjacentPrefixIntoComposing(ic)
-                } else if (!editorHasComposingSpan) {
+                detachStaleComposingIfCursorMoved(ic)
+                if (composingText.isNotEmpty() && !editorHasComposingSpan) {
                     reattachComposingSpan(ic, composingText.length)
+                }
+                // Always clear any stray editor composing span before starting a fresh word at the current cursor.
+                if (composingText.isEmpty()) {
+                    ic.finishComposingText()
+                    absorbAdjacentPrefixIntoComposing(ic)
                 }
                 composingText.append(text)
                 currentTouches.add(TouchSample(touchX, touchY, text[0]))
@@ -820,6 +840,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             }
             refreshSuggestionsAsync()
         } else {
+            detachStaleComposingIfCursorMoved(ic)
             if (composingText.isNotEmpty()) {
                 commitWithAutocorrectIfNeeded(ic, trailingSeparator = text)
             } else {
@@ -839,6 +860,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     }
 
     private fun handleSpaceTap(ic: android.view.inputmethod.InputConnection) {
+        detachStaleComposingIfCursorMoved(ic)
         if (composingText.isNotEmpty()) {
             commitWithAutocorrectIfNeeded(ic, trailingSeparator = " ")
         } else {
@@ -851,6 +873,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     }
 
     private fun handleEnterTap(ic: android.view.inputmethod.InputConnection) {
+        detachStaleComposingIfCursorMoved(ic)
         if (composingText.isNotEmpty()) {
             commitWithAutocorrectIfNeeded(ic, trailingSeparator = "")
         } else {
@@ -920,6 +943,8 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                 }
             }
         }
+
+        detachStaleComposingIfCursorMoved(ic)
 
         if (composingText.isNotEmpty()) {
             markInternalEditWindow()
@@ -1025,14 +1050,12 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         val touchesSnapshot = currentTouches.toList()
         val loc = activePack.code
         val dict = if (!isSensitiveField) dictionaryRepo.getDictionary(loc) else null
-        val overlay = if (!isSensitiveField) dictionaryRepo.getOverlayDictionary(loc) else null
 
-        // Resolve Abyss autocorrect synchronously right on word boundary using warm trie cache + LibreOffice overlay.
+        // Resolve Abyss autocorrect synchronously right on word boundary using warm trie cache.
         val corrected = if (!isSensitiveField && original.length >= 2) {
             val litFreq = dict?.lookupFrequency(original) ?: 0
-            val litOverlay = overlay?.contains(original) == true
             val litPersonal = personalDictionary.contains(original, loc)
-            val skipDecode = litPersonal || litFreq >= 100 || (litFreq == 0 && litOverlay)
+            val skipDecode = litPersonal || litFreq >= 100
             if (skipDecode) {
                 null
             } else {
@@ -1046,7 +1069,6 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                     personalDictionary = personalDictionary,
                     previousWord = previousWord,
                     mode = AutocorrectMode.ABYSS,
-                    overlayDictionary = overlay,
                 ).autocorrectWord
             }
         } else {
@@ -1085,7 +1107,6 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             } else {
                 lastAutoCorrection = null
                 val known = (dict?.lookupFrequency(committed) ?: 0) > 0 ||
-                    overlay?.contains(committed) == true ||
                     personalDictionary.contains(committed, loc)
                 if (known) {
                     personalDictionary.recordKnownWordUse(committed, loc)
@@ -1106,6 +1127,19 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         }
 
         resetComposingState(clearPreviousWord = false)
+    }
+
+    private fun detachStaleComposingIfCursorMoved(ic: android.view.inputmethod.InputConnection) {
+        val nowMs = SystemClock.uptimeMillis()
+        val pausedSinceLastTap = lastKeyTapMs > 0L && (nowMs - lastKeyTapMs) >= 180L
+        lastKeyTapMs = nowMs
+        if (composingText.isNotEmpty() && (!editorHasComposingSpan || pausedSinceLastTap)) {
+            val before = ic.getTextBeforeCursor(composingText.length, 0)?.toString().orEmpty()
+            if (before != composingText.toString()) {
+                ic.finishComposingText()
+                resetComposingState(clearPreviousWord = false)
+            }
+        }
     }
 
     private fun commitComposingAsIs(ic: android.view.inputmethod.InputConnection) {
@@ -1159,17 +1193,13 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             if (isSensitiveField) return@Runnable
             if (composingText.toString() == literal && literal.length >= 2) {
                 val dict = dictionaryRepo.getDictionary(loc)
-                val overlay = dictionaryRepo.getOverlayDictionary(loc)
                 val known = (dict?.lookupFrequency(literal) ?: 0) > 0 ||
-                    overlay?.contains(literal) == true ||
                     personalDictionary.contains(literal, loc)
                 offerSaveWord = if (!known) literal else null
                 renderSuggestionBar()
             } else if (composingText.isEmpty() && idleCandidate != null && pendingIdleSaveWord == idleCandidate) {
                 val dict = dictionaryRepo.getDictionary(loc)
-                val overlay = dictionaryRepo.getOverlayDictionary(loc)
                 val known = (dict?.lookupFrequency(idleCandidate) ?: 0) > 0 ||
-                    overlay?.contains(idleCandidate) == true ||
                     personalDictionary.contains(idleCandidate, loc)
                 revertedUnknownWord = if (!known) idleCandidate else null
                 renderSuggestionBar()
