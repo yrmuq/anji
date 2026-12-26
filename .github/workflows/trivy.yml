@@ -1,0 +1,53 @@
+name: Trivy
+run-name: ${{ inputs.premerge && format('Trivy pre-merge {0}', github.sha) || 'Trivy and dependency checks' }}
+on:
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '0 9 * * 5'
+  workflow_dispatch:
+    inputs:
+      premerge: {type: boolean, default: false}
+permissions: {contents: read}
+jobs:
+  source:
+    runs-on: ubuntu-26.04
+    outputs:
+      android: ${{ steps.source.outputs.android }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: source
+        run: |
+          if test -f gradlew; then echo android=true >> "$GITHUB_OUTPUT"
+          else test "$(cat VERSION)" = '0.0.0' && test "${{ inputs.premerge }}" != true; fi
+  scan:
+    needs: source
+    uses: yrmuq/.github/.github/workflows/trivy.yml@main
+    with:
+      android: ${{ needs.source.outputs.android == 'true' }}
+      premerge: ${{ inputs.premerge || false }}
+      gate: ${{ github.event_name == 'pull_request' && 'release' || 'report' }}
+  sarif:
+    if: github.event_name == 'schedule' && always()
+    needs: scan
+    permissions: {contents: read, actions: read, security-events: write}
+    uses: yrmuq/.github/.github/workflows/sarif.yml@main
+  validate:
+    if: github.event_name == 'pull_request'
+    uses: yrmuq/.github/.github/workflows/validate.yml@main
+  package:
+    needs: source
+    if: github.event_name == 'pull_request' && needs.source.outputs.android == 'true'
+    uses: yrmuq/.github/.github/workflows/project-check.yml@main
+  check:
+    needs: [source, scan, validate, package]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-26.04
+    steps:
+      - run: |
+          test "${{ needs.source.result }}" = success
+          test "${{ needs.scan.result }}" = success
+          test "${{ needs.validate.result }}" = success
+          if test "${{ needs.source.outputs.android }}" = true; then test "${{ needs.package.result }}" = success; fi

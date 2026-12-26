@@ -1,0 +1,22 @@
+name: Stable APK
+on:
+  schedule:
+    - cron: '0 17 * * 5'
+  workflow_dispatch:
+    inputs:
+      bump:
+        type: choice
+        options: [minor, major, patch]
+        required: true
+      fixes_only: {type: boolean, default: false}
+permissions: {contents: write, actions: write, pull-requests: read}
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    uses: yrmuq/.github/.github/workflows/release.yml@main
+    with:
+      bump: ${{ inputs.bump || 'patch' }}
+      fixes_only: ${{ inputs.fixes_only || false }}
+    secrets:
+      ANDROID_STORE: ${{ secrets.ANJI_ANDROID_RELEASE_KEYSTORE }}
+      ANDROID_PASSWORD: ${{ secrets.ANJI_ANDROID_RELEASE_PASSWORD }}
