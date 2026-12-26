@@ -1,0 +1,586 @@
+package com.yrmuq.anji.core.typing
+
+import com.yrmuq.anji.core.dict.AospBinaryDict
+import com.yrmuq.anji.core.dict.TextWordlistDict
+import com.yrmuq.anji.core.layout.EnglishLanguagePack
+import com.yrmuq.anji.core.layout.LayoutBuilder
+import com.yrmuq.anji.core.layout.LayoutGeometry
+import com.yrmuq.anji.core.layout.RussianLanguagePack
+import com.yrmuq.anji.core.personal.PersonalDictionary
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.File
+
+class SpatialTypingEngineTest {
+
+    private val decoder = SpatialBeamDecoder()
+
+    private fun assetFile(name: String): File {
+        val fromProp = System.getProperty("anji.dictDir")?.let { File(it, name) }
+        if (fromProp != null && fromProp.isFile) return fromProp
+        val candidates = listOf(
+            File("build/generated/anji-assets/dictionaries/$name"),
+            File("app/build/generated/anji-assets/dictionaries/$name"),
+        )
+        return candidates.first { it.isFile }
+    }
+
+    private fun ruGeometry(): LayoutGeometry =
+        LayoutBuilder.computeGeometry(RussianLanguagePack.letterRows, 1080f, 1080f * LayoutBuilder.GRID_HEIGHT_RATIO)
+
+    private fun enGeometry(): LayoutGeometry =
+        LayoutBuilder.computeGeometry(EnglishLanguagePack.letterRows, 1080f, 1080f * LayoutBuilder.GRID_HEIGHT_RATIO)
+
+    private fun tapFor(geometry: LayoutGeometry, ch: Char, dxRatio: Float = 0f, dyRatio: Float = 0f): TouchSample {
+        val b = geometry.keyForChar(ch) ?: error("Missing key $ch")
+        val x = b.centerX + dxRatio * geometry.averageKeyWidth
+        val y = b.centerY + dyRatio * geometry.averageKeyHeight
+        val landed = geometry.findKeyAt(x, y)?.spec?.output?.firstOrNull() ?: ch
+        return TouchSample(x, y, landed)
+    }
+
+    @Test
+    fun recoversRussianWordFromAdjacentKeyMissAndTransposition() {
+        val ruDict = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
+        val geom = ruGeometry()
+        val profile = AdaptiveTouchProfile()
+        val personal = PersonalDictionary()
+
+        // Tap "привет" where the 5th tap misses slightly left from 'е' onto 'к' ("привкт")
+        val touchesMiss = listOf(
+            tapFor(geom, 'п'),
+            tapFor(geom, 'р'),
+            tapFor(geom, 'и'),
+            tapFor(geom, 'в'),
+            tapFor(geom, 'к', dxRatio = 0.38f),
+            tapFor(geom, 'т'),
+        )
+        val resMiss = decoder.decode(
+            touches = touchesMiss,
+            literalWord = "привкт",
+            locale = "ru",
+            geometry = geom,
+            adaptiveProfile = profile,
+            dictionary = ruDict,
+            personalDictionary = personal,
+            previousWord = null,
+            mode = AutocorrectMode.ABYSS,
+        )
+        assertEquals("привет", resMiss.autocorrectWord)
+
+        // Transposition: "првиет" -> "привет"
+        val touchesSwap = "првиет".map { tapFor(geom, it) }
+        val resSwap = decoder.decode(
+            touches = touchesSwap,
+            literalWord = "првиет",
+            locale = "ru",
+            geometry = geom,
+            adaptiveProfile = profile,
+            dictionary = ruDict,
+            personalDictionary = personal,
+            previousWord = null,
+            mode = AutocorrectMode.ABYSS,
+        )
+        assertEquals("привет", resSwap.autocorrectWord)
+    }
+
+    @Test
+    fun enforcesStrictLanguageSeparationUnderAbyssMode() {
+        val ruDict = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
+        val enDict = AospBinaryDict.fromFile(assetFile("main_en.dict"), fallbackLocale = "en")
+        val enGeom = enGeometry()
+        val profile = AdaptiveTouchProfile()
+        val personal = PersonalDictionary()
+
+        // Abyss corrects English neighbor typo ("helo" -> "help", adjacent 'o'/'p') on EN layout
+        val enTypo = decoder.decode(
+            touches = "helo".map { tapFor(enGeom, it) },
+            literalWord = "helo",
+            locale = "en",
+            geometry = enGeom,
+            adaptiveProfile = profile,
+            dictionary = enDict,
+            personalDictionary = personal,
+            previousWord = null,
+            mode = AutocorrectMode.ABYSS,
+        )
+        assertEquals("help", enTypo.autocorrectWord)
+
+        // Personal RU word must never leak into EN suggestions
+        personal.addExplicit("анжиклава", "ru")
+        val enRes = decoder.decode(
+            touches = "hello".map { tapFor(enGeom, it) },
+            literalWord = "hello",
+            locale = "en",
+            geometry = enGeom,
+            adaptiveProfile = profile,
+            dictionary = enDict,
+            personalDictionary = personal,
+            previousWord = null,
+            mode = AutocorrectMode.ABYSS,
+        )
+        assertTrue(enRes.suggestions.none { it.word == "анжиклава" })
+        assertTrue(ruDict.lookupFrequency("hello") == 0)
+    }
+
+    @Test
+    fun learnsAdaptiveTouchOffsetAndPersistsJson() {
+        val geom = enGeometry()
+        val profile = AdaptiveTouchProfile()
+        val word = "hello"
+
+        // Simulate user consistently tapping 0.25 key-widths to the right of every letter
+        repeat(10) {
+            val shifted = word.map { tapFor(geom, it, dxRatio = 0.25f, dyRatio = 0f) }
+            profile.learnFromCommittedWord("en", word, shifted, geom)
+        }
+
+        val hBounds = geom.keyForChar('h')!!
+        val rawX = hBounds.centerX + 0.25f * geom.averageKeyWidth
+        val (adjX, _) = profile.adjustTouch("en", rawX, hBounds.centerY, geom, 'h')
+        assertTrue("Adjusted touch should pull back toward key center", adjX < rawX - 5f)
+
+        val exported = profile.exportJson()
+        val restored = AdaptiveTouchProfile()
+        restored.importJson(exported)
+        val (adjRestoredX, _) = restored.adjustTouch("en", rawX, hBounds.centerY, geom, 'h')
+        assertEquals(adjX, adjRestoredX, 0.5f)
+    }
+
+    @Test
+    fun englishSecondRowIsCenteredWithEqualKeyWidths() {
+        val geom = enGeometry()
+        val q = geom.keyForChar('q')!!
+        val a = geom.keyForChar('a')!!
+        val l = geom.keyForChar('l')!!
+        assertEquals(93.6f, q.width, 1.0f)
+        assertEquals(q.width, a.width, 0.5f)
+        assertEquals(q.width, l.width, 0.5f)
+        assertEquals(70.8f, a.left, 1.0f)
+        assertEquals(1080f - 70.8f, l.right, 1.0f)
+    }
+
+    @Test
+    fun matchesReference1080pProportionsExactly() {
+        val ru = ruGeometry()
+        val en = enGeometry()
+
+        // Total grid height = 558px on 1080px width; each row height = 121.5px; row gap = 24px
+        assertEquals(558f, ru.height, 1.0f)
+        val ruRow1 = ru.keys.subList(0, 11)
+        val ruRow2 = ru.keys.subList(11, 22)
+        val ruRow3 = ru.keys.subList(22, 33)
+        val ruRow4 = ru.keys.subList(33, 39)
+
+        assertEquals(18f, ruRow1.first().left, 0.5f)
+        assertEquals(84f, ruRow1.first().width, 0.5f)
+        assertEquals(121.5f, ruRow1.first().height, 0.5f)
+        assertEquals(12f, ruRow1[1].left - ruRow1[0].right, 0.5f)
+        assertEquals(24f, ruRow2.first().top - ruRow1.first().bottom, 0.5f)
+
+        // Russian Row 3: Shift=120px, 9 letters=76px, Backspace=120px
+        assertEquals(120f, ruRow3.first().width, 1.0f)
+        assertEquals(76f, ruRow3[1].width, 1.0f)
+        assertEquals(120f, ruRow3.last().width, 1.0f)
+
+        // English Row 3: Shift=147px, 7 letters=94px, Backspace=147px
+        val enRow3 = en.keys.subList(19, 28)
+        assertEquals(147f, enRow3.first().width, 1.0f)
+        assertEquals(94f, enRow3[1].width, 1.0f)
+        assertEquals(147f, enRow3.last().width, 1.0f)
+
+        // Bottom Row 4 (identical RU & EN): [147, 94, 94, 411, 94, 147]
+        val expectedBottom = listOf(147f, 94f, 94f, 411f, 94f, 147f)
+        val enRow4 = en.keys.takeLast(6)
+        for (i in expectedBottom.indices) {
+            assertEquals("RU bottom key $i width", expectedBottom[i], ruRow4[i].width, 1.5f)
+            assertEquals("EN bottom key $i width", expectedBottom[i], enRow4[i].width, 1.5f)
+            assertEquals("Bottom key $i left parity", ruRow4[i].left, enRow4[i].left, 0.5f)
+            assertEquals("Bottom key $i right parity", ruRow4[i].right, enRow4[i].right, 0.5f)
+        }
+        assertEquals("Русский", RussianLanguagePack.displayName)
+        assertEquals("English", EnglishLanguagePack.displayName)
+    }
+
+    @Test
+    fun autocorrectRevertRequiresCursorFlushAgainstWord() {
+        val state = LastAutoCorrection(
+            originalTyped = "привкт",
+            committedWord = "привет",
+            trailingSeparator = " ",
+            locale = "ru",
+        )
+        // 1st backspace when space sits between word and cursor deletes only the space
+        val first = AutocorrectUndoTracker.resolveBackspace(state, "сказал привет ")
+        assertTrue(first is BackspaceUndoAction.DeleteSeparatorOnly)
+        val delSep = first as BackspaceUndoAction.DeleteSeparatorOnly
+        assertEquals(1, delSep.separatorLength)
+        assertEquals("", delSep.updatedState.trailingSeparator)
+
+        // 2nd backspace when cursor is now flush against the corrected word reverts it
+        val second = AutocorrectUndoTracker.resolveBackspace(delSep.updatedState, "сказал привет")
+        assertTrue(second is BackspaceUndoAction.RevertWord)
+        val revert = second as BackspaceUndoAction.RevertWord
+        assertEquals(6, revert.committedLength)
+        assertEquals("привкт", revert.originalTyped)
+
+        // Unrelated cursor location does not revert
+        assertEquals(BackspaceUndoAction.None, AutocorrectUndoTracker.resolveBackspace(state, "другой текст "))
+    }
+
+    @Test
+    fun adjacentWordExtractorCapturesPrefixUpToFirstSpace() {
+        val ctx = AdjacentWordExtractor.extract("как дела прив") { RussianLanguagePack.isWordChar(it) }
+        assertEquals("прив", ctx.currentWordPrefix)
+        assertEquals("дела", ctx.previousWord)
+
+        val afterSpace = AdjacentWordExtractor.extract("привет ") { RussianLanguagePack.isWordChar(it) }
+        assertEquals("", afterSpace.currentWordPrefix)
+        assertEquals("привет", afterSpace.previousWord)
+        assertNull(AdjacentWordExtractor.extract("привет. ") { RussianLanguagePack.isWordChar(it) }.previousWord)
+    }
+
+    @Test
+    fun neverSuggestsOrAutocorrectsWithSpacesAndProtectsRow3BottomEdge() {
+        val geom = ruGeometry()
+        val ruDict = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
+        val personal = PersonalDictionary()
+        val profile = AdaptiveTouchProfile()
+
+        val touches = "привт".map { tapFor(geom, it) }
+        val res = decoder.decode(
+            touches = touches,
+            literalWord = "привт",
+            locale = "ru",
+            geometry = geom,
+            adaptiveProfile = profile,
+            dictionary = ruDict,
+            personalDictionary = personal,
+            previousWord = null,
+            mode = AutocorrectMode.ABYSS,
+        )
+        assertTrue(res.suggestions.none { it.word.any { ch -> ch.isWhitespace() } })
+        assertTrue(res.autocorrectWord?.any { it.isWhitespace() } != true)
+
+        // Touching the gap right beneath Row-3 'м' above Space must resolve to a letter, never Space
+        val mKey = geom.keyForChar('м')!!
+        val gapY = mKey.bottom + 6f
+        val resolved = geom.findKeyAt(mKey.centerX, gapY)
+        assertEquals("м", resolved?.spec?.output)
+    }
+
+    @Test
+    fun enforcesStrictLengthWindowAndPrioritizesPhysicalNeighborKeysOverFrequency() {
+        val geom = ruGeometry()
+        val profile = AdaptiveTouchProfile()
+        val personal = PersonalDictionary()
+
+        // 1. Strict -2..+2 length corridor: 4-letter "клав" must never suggest 10-letter "клавиатура"
+        val ruDict = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
+        val shortRes = decoder.decode(
+            touches = "клав".map { tapFor(geom, it) },
+            literalWord = "клав",
+            locale = "ru",
+            geometry = geom,
+            adaptiveProfile = profile,
+            dictionary = ruDict,
+            personalDictionary = personal,
+            previousWord = null,
+            mode = AutocorrectMode.ABYSS,
+        )
+        assertTrue(
+            "Every suggestion must stay within -2..+2 length of 'клав': ${shortRes.suggestions.map { it.word }}",
+            shortRes.suggestions.all { it.word.length in 2..6 },
+        )
+
+        // 2. Neighbor key priority beats far-key higher-frequency word:
+        // On RU layout, 'к' is right next to 'е', while 'э' is on the far right edge.
+        // Typed "привкт": "привет" (neighbor 'е'->'к', freq 90) MUST beat "привэт" (far 'э'->'к', freq 255).
+        val customDict = TextWordlistDict.parse(
+            ByteArrayInputStream("привет 90\nпривэт 255\n".toByteArray()),
+            locale = "ru",
+        )
+        val neighborRes = decoder.decode(
+            touches = "привкт".map { tapFor(geom, it) },
+            literalWord = "привкт",
+            locale = "ru",
+            geometry = geom,
+            adaptiveProfile = profile,
+            dictionary = customDict,
+            personalDictionary = personal,
+            previousWord = null,
+            mode = AutocorrectMode.ABYSS,
+        )
+        assertEquals("привет", neighborRes.autocorrectWord)
+        assertEquals("привет", neighborRes.suggestions.first().word)
+    }
+
+    @Test
+    fun keepsTheEndingAfterASingleNeighborMiss() {
+        val dictionary = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
+        val geometry = ruGeometry()
+        val personal = PersonalDictionary()
+        fun corrected(word: String, offset: Float = 0f) = decoder.decode(
+            touches = word.mapIndexed { index, ch ->
+                tapFor(geometry, ch, dyRatio = if (index == 0) offset else 0f)
+            },
+            literalWord = word,
+            locale = "ru",
+            geometry = geometry,
+            adaptiveProfile = AdaptiveTouchProfile(),
+            dictionary = dictionary,
+            personalDictionary = personal,
+            previousWord = null,
+        ).autocorrectWord
+
+        assertEquals("запускай", corrected("жапускай"))
+        assertEquals("Запускай", corrected("Жапускай", offset = 0.15f))
+        assertEquals("запусти", corrected("жапусти"))
+        assertEquals("запускайте", corrected("жапускайте"))
+        assertEquals("запускаю", corrected("жапускаю"))
+        assertNull(corrected("запускай"))
+        personal.addExplicit("жапускай", "ru")
+        assertNull(corrected("жапускай"))
+    }
+
+    @Test
+    fun weighsRussianWordContextAndNeighborTouchesWithoutReplacingEveryKnownWord() {
+        val dictionary = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
+        val geometry = ruGeometry()
+        val personal = PersonalDictionary()
+        fun corrected(word: String, previous: String? = null, dx: Float = 0f, dy: Float = 0f): String? {
+            val taps = word.map { ch ->
+                val key = ch.lowercaseChar()
+                tapFor(geometry, key, if (key == 'д') dx else 0f, if (key == 'р') dy else 0f)
+                    .also { assertEquals(key, it.literalChar) }
+            }
+            return decoder.decode(
+                taps, word, "ru", geometry, AdaptiveTouchProfile(), dictionary, personal, previous,
+            ).autocorrectWord
+        }
+
+        assertEquals("Нужно", corrected("Нудно"))
+        assertEquals("Нам", corrected("Рам"))
+        assertEquals("нужно", corrected("нудно"))
+        assertEquals("нам", corrected("рам"))
+        assertEquals("Нам", corrected("Рам", dy = 0.1f))
+        for (previous in listOf("мне", "Нам", "Тебе", "Вам")) {
+            assertEquals(previous, "нужно", corrected("нудно", previous))
+        }
+        for (previous in listOf("к", "Помогите", "помоги", "Зачем", "расскажи")) {
+            assertEquals(previous, "нам", corrected("рам", previous))
+        }
+        assertEquals("воду", corrected("вожу", "пить"))
+        assertNull(corrected("вожу", "я"))
+
+        assertEquals("нужно", corrected("нудно", "сейчас", dx = 0.55f))
+        assertEquals("нам", corrected("рам", "он", dy = -0.59f))
+        assertNull(corrected("рам", dy = 0.35f))
+        assertNull(corrected("нудно", "мне", dx = -0.35f))
+
+        for (previous in listOf("это", "очень", "было")) assertNull(corrected("нудно", previous))
+        for (previous in listOf("оконных", "покраска", "много")) assertNull(corrected("рам", previous))
+        for (word in listOf("нужно", "Нам", "РАМ", "НУДНО", "РаМ", "патч", "сало", "мам", "топ")) {
+            assertNull(word, corrected(word))
+        }
+        personal.recordBigram("мне", "нудно", "ru")
+        assertEquals("нужно", corrected("нудно", "Мне"))
+        personal.recordBigram("мне", "нудно", "ru")
+        assertNull(corrected("нудно", "Мне"))
+
+        personal.addExplicit("рам", "ru")
+        assertNull(corrected("Рам", "Помогите"))
+        personal.removeOrBlock("нужно", "ru")
+        assertNull(corrected("нудно", "мне"))
+    }
+
+    @Test
+    fun correctsRareRussianParticleDeToZheWithoutBreakingCommonShortWords() {
+        val ruDict = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
+        val geom = ruGeometry()
+        val profile = AdaptiveTouchProfile()
+        val personal = PersonalDictionary()
+
+        // Rare "де" (freq=30) must correct to adjacent ultra-common "же" (freq=176)
+        val deRes = decoder.decode(
+            touches = "де".map { tapFor(geom, it) },
+            literalWord = "де",
+            locale = "ru",
+            geometry = geom,
+            adaptiveProfile = profile,
+            dictionary = ruDict,
+            personalDictionary = personal,
+            previousWord = null,
+            mode = AutocorrectMode.ABYSS,
+        )
+        assertEquals("же", deRes.autocorrectWord)
+
+        // Common 2-letter Russian words must never be overwritten
+        for (common in listOf("да", "не", "на", "по", "за", "то", "же")) {
+            val res = decoder.decode(
+                touches = common.map { tapFor(geom, it) },
+                literalWord = common,
+                locale = "ru",
+                geometry = geom,
+                adaptiveProfile = profile,
+                dictionary = ruDict,
+                personalDictionary = personal,
+                previousWord = null,
+                mode = AutocorrectMode.ABYSS,
+            )
+            assertNull("Common word '$common' should not be replaced (got ${res.autocorrectWord})", res.autocorrectWord)
+        }
+
+        // Once explicitly saved in personal dictionary, "де" is respected and not replaced
+        personal.addExplicit("де", "ru")
+        val savedRes = decoder.decode(
+            touches = "де".map { tapFor(geom, it) },
+            literalWord = "де",
+            locale = "ru",
+            geometry = geom,
+            adaptiveProfile = profile,
+            dictionary = ruDict,
+            personalDictionary = personal,
+            previousWord = null,
+            mode = AutocorrectMode.ABYSS,
+        )
+        assertNull(savedRes.autocorrectWord)
+
+        // Warm-cache decode speed sanity benchmark across 20 Russian typos
+        val startNs = System.nanoTime()
+        repeat(20) {
+            decoder.decode(
+                touches = "привкт".map { tapFor(geom, it) },
+                literalWord = "привкт",
+                locale = "ru",
+                geometry = geom,
+                adaptiveProfile = profile,
+                dictionary = ruDict,
+                personalDictionary = personal,
+                previousWord = null,
+                mode = AutocorrectMode.ABYSS,
+            )
+        }
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+        assertTrue("20 cached Russian decodes took too long: ${elapsedMs}ms", elapsedMs < 2000L)
+    }
+
+    @Test
+    fun autoCapsTriggersAtFieldStartAndAfterSentenceEndingSpaceRegardlessOfHowCursorArrived() {
+        assertTrue(AutoCapsResolver.shouldCapitalize(""))
+        assertTrue(AutoCapsResolver.shouldCapitalize("   "))
+        assertTrue(AutoCapsResolver.shouldCapitalize("Привет. "))
+        assertTrue(AutoCapsResolver.shouldCapitalize("Привет.  "))
+        assertTrue(AutoCapsResolver.shouldCapitalize("Привет! "))
+        assertTrue(AutoCapsResolver.shouldCapitalize("Привет? "))
+        assertTrue(AutoCapsResolver.shouldCapitalize("Привет\n"))
+        assertTrue(AutoCapsResolver.shouldCapitalize("Привет\n "))
+
+        assertTrue(!AutoCapsResolver.shouldCapitalize("Привет."))
+        assertTrue(!AutoCapsResolver.shouldCapitalize("Привет "))
+        assertTrue(!AutoCapsResolver.shouldCapitalize("Прив"))
+        assertTrue(!AutoCapsResolver.shouldCapitalize("Привет, "))
+    }
+
+    @Test
+    fun recoversOmissionsHyphensDoubleNeighborMissesAndAcronymCollisions() {
+        val ruDict = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
+        val enDict = AospBinaryDict.fromFile(assetFile("main_en.dict"), fallbackLocale = "en")
+        val ruGeom = ruGeometry()
+        val enGeom = enGeometry()
+        val profile = AdaptiveTouchProfile()
+        val personal = PersonalDictionary()
+
+        fun decodeRu(word: String, dxJitter: Float = 0f): String? {
+            val touches = word.mapIndexed { idx, ch ->
+                tapFor(ruGeom, ch, dxRatio = if (idx % 2 == 0) dxJitter else -dxJitter)
+            }
+            return decoder.decode(
+                touches = touches,
+                literalWord = word,
+                locale = "ru",
+                geometry = ruGeom,
+                adaptiveProfile = profile,
+                dictionary = ruDict,
+                personalDictionary = personal,
+                previousWord = null,
+                mode = AutocorrectMode.ABYSS,
+            ).autocorrectWord
+        }
+
+        // Omissions even with natural human thumb jitter & trailing soft-sign completions without rare-word hijacking
+        assertEquals("Привет", decodeRu("Привт", dxJitter = 0.22f))
+        assertEquals("привет", decodeRu("првет"))
+        assertEquals("постоянно", decodeRu("постояно", dxJitter = 0.20f))
+        assertEquals("Теперь", decodeRu("Тепео"))
+        assertEquals("Теперь", decodeRu("Тепеп"))
+        assertEquals("теперь", decodeRu("тепер"))
+        assertEquals("очень", decodeRu("очен"))
+        assertEquals("делать", decodeRu("делат"))
+
+        // Known lowercase word "скрой" must never be hijacked by proper noun "Сарой" even with slight drift toward 'а'
+        val skroyTouches = listOf(
+            tapFor(ruGeom, 'с'),
+            tapFor(ruGeom, 'к', dyRatio = 0.35f),
+            tapFor(ruGeom, 'р'),
+            tapFor(ruGeom, 'о'),
+            tapFor(ruGeom, 'й'),
+        )
+        val skroyRes = decoder.decode(
+            touches = skroyTouches,
+            literalWord = "скрой",
+            locale = "ru",
+            geometry = ruGeom,
+            adaptiveProfile = profile,
+            dictionary = ruDict,
+            personalDictionary = personal,
+            previousWord = null,
+            mode = AutocorrectMode.ABYSS,
+        )
+        assertNull("Valid word 'скрой' must not be replaced by proper noun (got ${skroyRes.autocorrectWord})", skroyRes.autocorrectWord)
+        assertEquals(0, ruDict.lookupFrequency("сарой"))
+        assertTrue(ruDict.lookupFrequency("Сарой") > 0)
+
+        // Hyphenated words & neighbor miss + missing hyphen ("Чттто" -> "Что-то")
+        assertEquals("что-то", decodeRu("чтото"))
+        assertEquals("Что-то", decodeRu("Чттто"))
+        assertEquals("кто-то", decodeRu("ктото"))
+        assertEquals("из-за", decodeRu("изза"))
+
+        // Longer Russian words with two adjacent-key misses
+        assertEquals("исправляет", decodeRu("испрачлчет"))
+        assertEquals("исправления", decodeRu("испраяленич"))
+
+        // Rare ALL-CAPS acronym ("КПК") must not block lowercase typo ("кпк" -> "как"), while explicit "КПК" stays intact
+        assertEquals("как", decodeRu("кпк"))
+        assertEquals("Как", decodeRu("Кпк"))
+        assertNull(decodeRu("КПК"))
+
+        // Adjacent neighbor typo "асе" -> "все" (legacy corpus slang must not block everyday "все"),
+        // while normal everyday words like "гад" stay untouched.
+        assertEquals("все", decodeRu("асе"))
+        assertEquals("Все", decodeRu("Асе"))
+        assertNull(decodeRu("гад"))
+
+        // Genuine non-dictionary words must stay untouched
+        assertNull(decodeRu("фывапрол"))
+        assertNull(decodeRu("анжиклава"))
+
+        // English contraction apostrophe recovery ("dont" -> "don't")
+        val enRes = decoder.decode(
+            touches = "dont".map { tapFor(enGeom, it) },
+            literalWord = "dont",
+            locale = "en",
+            geometry = enGeom,
+            adaptiveProfile = profile,
+            dictionary = enDict,
+            personalDictionary = personal,
+            previousWord = null,
+            mode = AutocorrectMode.ABYSS,
+        )
+        assertEquals("don't", enRes.autocorrectWord)
+    }
+}

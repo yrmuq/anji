@@ -1,0 +1,112 @@
+<resources>
+    <string name="app_name">Anji</string>
+    <string name="ime_service_label">Клавиатура Anji</string>
+    <string name="subtype_ru">Русский (Anji)</string>
+    <string name="subtype_en">Английский (Anji)</string>
+
+    <string name="cat_appearance">Оформление</string>
+    <string name="cat_sound_haptics">Звук и вибрация</string>
+    <string name="cat_dictionaries">Словари</string>
+    <string name="cat_plugins">Плагины</string>
+
+    <string name="section_setup">Подключение</string>
+    <string name="btn_enable_ime">Подключить</string>
+    <string name="cd_up_to_date">Последняя версия</string>
+    <string name="cd_update_available">Доступно обновление</string>
+    <string name="cd_back">Назад</string>
+
+    <string name="section_typing">Ввод</string>
+    <string name="label_vibration">Вибрация нажатия</string>
+    <string name="label_vibration_strength">Сила вибрации</string>
+    <string name="label_sound">Звук нажатия</string>
+    <string name="label_sound_volume">Громкость</string>
+    <string name="btn_reset_touch_profile">Сбросить подстройку</string>
+    <string name="btn_confirm_reset">Сбросить</string>
+    <string name="dialog_reset_touch_confirm">Сбросить подстройку?</string>
+    <string name="toast_touch_reset">Подстройка сброшена</string>
+    <string name="section_word_replacements">Замены слов</string>
+    <string name="label_replacements_empty">Пустой список</string>
+    <string name="btn_add_replacement">Добавить</string>
+    <string name="hint_replacement_trigger">Начальное</string>
+    <string name="hint_replacement_target">Конечное</string>
+    <string name="dialog_delete_replacement_confirm">Удалить замену «%1$s»?</string>
+
+    <string name="section_personal_dict">Мой словарь</string>
+    <string name="dialog_delete_word_confirm">Удалить слово «%1$s»</string>
+    <string name="hint_search_personal">Поиск</string>
+    <string name="btn_add_word">Добавить</string>
+    <string name="btn_export">Экспорт</string>
+    <string name="btn_import">Импорт</string>
+    <string name="btn_delete">Удалить</string>
+    <string name="btn_edit">Изменить</string>
+    <string name="btn_save">Сохранить</string>
+    <string name="label_personal_empty">Пустой список</string>
+    <string name="hint_new_word">Слово</string>
+    <string name="toast_backup_exported">Словарь сохранён</string>
+    <string name="toast_backup_imported">Словарь загружен</string>
+
+    <string name="dict_updated_on">Обновлён %1$s</string>
+    <string name="dict_updated_unknown">Встроен</string>
+
+    <string name="section_deepseek">DeepSeek</string>
+    <string name="label_deepseek_enable">DeepSeek</string>
+    <string name="section_prompt_presets">Промт пресеты</string>
+    <string name="hint_server_url">Адрес сервера</string>
+    <string name="hint_api_key">API-ключ</string>
+    <string name="hint_model">Модель ИИ</string>
+    <string name="btn_save_connection">Сохранить</string>
+    <string name="btn_edit_connection">Редактировать</string>
+    <string name="toast_saved">Сохранено</string>
+    <string name="label_presets_empty">Пустой список</string>
+    <string name="btn_add_preset">Добавить</string>
+    <string name="hint_preset_name">Название</string>
+    <string name="hint_preset_prompt">Промт</string>
+    <string name="dialog_delete_preset_confirm">Удалить пресет «%1$s»?</string>
+
+    <string name="section_about">О программе</string>
+    <string name="label_about_name_prefix">Название:</string>
+    <string name="label_about_repository">Репозиторий:</string>
+    <string name="label_about_github">GitHub</string>
+    <string name="label_about_license_prefix">Лицензия:</string>
+    <string name="label_about_license_value">GPL-3.0</string>
+    <string name="label_about_version_prefix">Версия:</string>
+
+    <string name="label_material_you">Material You</string>
+    <string name="label_theme">Тема</string>
+    <string name="theme_system">Системная</string>
+    <string name="theme_light">Светлая</string>
+    <string name="theme_dark">Тёмная</string>
+    <string name="label_app_language">Язык</string>
+    <string name="lang_system">Системный</string>
+
+    <string name="cd_toggle_tools">Панель инструментов</string>
+    <string name="cd_select_all">Выделить всё</string>
+    <string name="cd_copy">Скопировать</string>
+    <string name="cd_paste">Вставить</string>
+
+    <string name="ime_undo_plugin">Вернуть</string>
+    <string name="ime_word_saved">Сохранено: %1$s</string>
+    <string name="ime_word_removed">Удалено: %1$s</string>
+    <string name="ime_swipe_delete_count">Удалить: %1$d симв.</string>
+    <string name="ime_plugin_no_text">Нет текста (%1$s)</string>
+    <string name="ime_plugin_error">DeepSeek: ошибка (%1$s)</string>
+    <string name="toast_error_code">Ошибка (%1$s)</string>
+
+    <string name="emoji_search">Поиск эмодзи</string>
+    <string name="emoji_clear">Очистить поиск</string>
+    <string name="emoji_loading">Загрузка…</string>
+    <string name="emoji_no_recent">Нет недавних эмодзи</string>
+    <string name="emoji_no_results">Ничего не найдено</string>
+    <string-array name="emoji_categories">
+        <item>Недавние</item>
+        <item>Смайлы</item>
+        <item>Люди</item>
+        <item>Природа</item>
+        <item>Еда</item>
+        <item>Места</item>
+        <item>Занятия</item>
+        <item>Предметы</item>
+        <item>Символы</item>
+        <item>Флаги</item>
+    </string-array>
+</resources>
