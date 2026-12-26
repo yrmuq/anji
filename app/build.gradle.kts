@@ -78,19 +78,23 @@ android {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
         }
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            signingConfigs.findByName("releaseSigned")?.let { signingConfig = it }
+        }
         create("dev") {
             initWith(getByName("release"))
             applicationIdSuffix = ".dev"
             if (!resolvedVersionName.contains("-dev")) {
                 versionNameSuffix = "-dev"
             }
-            isMinifyEnabled = false
             signingConfigs.findByName("devSigned")?.let { signingConfig = it }
             matchingFallbacks += listOf("release", "debug")
-        }
-        release {
-            isMinifyEnabled = false
-            signingConfigs.findByName("releaseSigned")?.let { signingConfig = it }
         }
     }
 

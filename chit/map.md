@@ -1,6 +1,7 @@
 # Module Map
 
 - `.github/workflows/dev-draft.yml` — temporary repo-local GitHub Actions workflow that tests, builds, signs (via separated signing job), and updates the single `dev` draft APK release on `dev` pushes until Android CI is centralized in `yrmuq/.github`.
+- `app/build.gradle.kts` and `app/proguard-rules.pro` — Android build config with shared R8 minification & resource shrinking for both `release` and `dev` builds.
 - `dictionaries/manifest.json` — pinned `Helium314/aosp-dictionaries` revision and bundled RU/EN asset paths tracked by `renovate.json` and fetched by Gradle `fetchBundledDictionaries`.
 - `app/src/main/java/com/yrmuq/anji/core/errors/` — `AnjiErrorCode` and `AnjiException` aligned with `docs/errors.md`.
 - `app/src/main/java/com/yrmuq/anji/core/layout/` — extensible `LanguagePack` contract, `RussianLanguagePack`, `EnglishLanguagePack`, `LanguageRegistry`, and key hitbox `LayoutGeometry`.
