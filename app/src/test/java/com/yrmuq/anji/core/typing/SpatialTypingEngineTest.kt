@@ -318,6 +318,34 @@ class SpatialTypingEngineTest {
     }
 
     @Test
+    fun keepsTheEndingAfterASingleNeighborMiss() {
+        val dictionary = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
+        val geometry = ruGeometry()
+        val personal = PersonalDictionary()
+        fun corrected(word: String, offset: Float = 0f) = decoder.decode(
+            touches = word.mapIndexed { index, ch ->
+                tapFor(geometry, ch, dyRatio = if (index == 0) offset else 0f)
+            },
+            literalWord = word,
+            locale = "ru",
+            geometry = geometry,
+            adaptiveProfile = AdaptiveTouchProfile(),
+            dictionary = dictionary,
+            personalDictionary = personal,
+            previousWord = null,
+        ).autocorrectWord
+
+        assertEquals("запускай", corrected("жапускай"))
+        assertEquals("Запускай", corrected("Жапускай", offset = 0.15f))
+        assertEquals("запусти", corrected("жапусти"))
+        assertEquals("запускайте", corrected("жапускайте"))
+        assertEquals("запускаю", corrected("жапускаю"))
+        assertNull(corrected("запускай"))
+        personal.addExplicit("жапускай", "ru")
+        assertNull(corrected("жапускай"))
+    }
+
+    @Test
     fun correctsRareRussianParticleDeToZheWithoutBreakingCommonShortWords() {
         val ruDict = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
         val geom = ruGeometry()

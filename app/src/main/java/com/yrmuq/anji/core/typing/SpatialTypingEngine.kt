@@ -340,6 +340,10 @@ class SpatialBeamDecoder {
         val minAllowedLen = (n - MAX_LENGTH_DELTA).coerceAtLeast(if (n >= 2) 2 else 1)
         val maxAllowedLen = n + MAX_LENGTH_DELTA
 
+        val literalFreq = dictionary?.lookupFrequency(literalWord) ?: 0
+        val literalInPersonal = personalDictionary.contains(literalWord, loc)
+        val literalIsKnown = (literalFreq > 0 && !personalDictionary.isBlocked(literalWord, loc)) || literalInPersonal
+
         // 1. Score trie dictionary via Abyss spatial beam search (strict -2..+2 length corridor & neighbor priority)
         val literalFirstIsLower = literalWord.firstOrNull()?.isLowerCase() == true
         if (dictionary != null) {
@@ -352,6 +356,7 @@ class SpatialBeamDecoder {
                 minAllowedLen = minAllowedLen,
                 maxAllowedLen = maxAllowedLen,
                 literalFirstIsLower = literalFirstIsLower,
+                unknownLiteral = literalWord.takeUnless { literalIsKnown },
             )
             for ((word, score) in trieMatches) {
                 if (word.any { it.isWhitespace() }) continue
@@ -394,10 +399,6 @@ class SpatialBeamDecoder {
                 )
             }
         }
-
-        val literalFreq = dictionary?.lookupFrequency(literalWord) ?: 0
-        val literalInPersonal = personalDictionary.contains(literalWord, loc)
-        val literalIsKnown = (literalFreq > 0 && !personalDictionary.isBlocked(literalWord, loc)) || literalInPersonal
 
         val sorted = candidates.values
             .filter { it.word.length in minAllowedLen..maxAllowedLen && it.word.none { ch -> ch.isWhitespace() } }
@@ -458,6 +459,7 @@ class SpatialBeamDecoder {
         minAllowedLen: Int,
         maxAllowedLen: Int,
         literalFirstIsLower: Boolean,
+        unknownLiteral: String?,
     ): List<Pair<String, Double>> {
         val totalTaps = touches.size
         val maxAllowedEdits = if (totalTaps <= 2) 1 else MAX_EDITS
@@ -476,11 +478,12 @@ class SpatialBeamDecoder {
         fun recordCandidate(word: String, freq: Int, cost: Double, completionPenalty: Double = 0.0) {
             if (freq <= 0 || word.isEmpty() || word.any { it.isWhitespace() }) return
             if (word.length !in minAllowedLen..maxAllowedLen) return
-            // Moderate frequency weight with strong rare-word suppression so archaic entries (freq < 50)
-            // never steal typos from everyday words, while preserving physical neighbor priority.
             val freqScore = ln(freq.toDouble() + 1.0) * 0.62
             val rareWordPenalty = when {
                 freq >= 50 -> 0.0
+                // Trust five or more matching letters over a completion that changes the ending.
+                freq >= 10 && unknownLiteral != null && word.length >= 6 && word.first().isLowerCase() &&
+                    isSingleNeighborMiss(unknownLiteral, word, geometry) -> 0.0
                 freq >= 30 -> (50 - freq) * 0.095
                 else -> 1.90 + (30 - freq) * 0.10
             }
@@ -884,6 +887,22 @@ class SpatialBeamDecoder {
         }
     }
 
+    private fun isSingleNeighborMiss(typed: String, word: String, geometry: LayoutGeometry): Boolean {
+        if (typed.length != word.length) return false
+        var miss = -1
+        for (i in typed.indices) {
+            if (typed[i].equals(word[i], ignoreCase = true)) continue
+            if (miss >= 0) return false
+            miss = i
+        }
+        if (miss < 0) return false
+        val from = geometry.keyForChar(typed[miss]) ?: return false
+        val to = geometry.keyForChar(word[miss]) ?: return false
+        val dx = (from.centerX - to.centerX) / geometry.averageKeyWidth.coerceAtLeast(1f)
+        val dy = (from.centerY - to.centerY) / geometry.averageKeyHeight.coerceAtLeast(1f)
+        return (dx * dx + dy * dy).toDouble() <= NEIGHBOR_RADIUS_SQ
+    }
+
     private fun findUltraCommonNeighborOverride(
         literalWord: String,
         literalFreq: Int,
@@ -901,22 +920,7 @@ class SpatialBeamDecoder {
             if (w.length != literalWord.length || w.equals(literalWord, ignoreCase = true)) continue
             if (w.any { it.isWhitespace() }) continue
             val lowerW = w.lowercase()
-            var diffIdx = -1
-            var diffCount = 0
-            for (i in lowerLit.indices) {
-                if (lowerLit[i] != lowerW[i]) {
-                    diffIdx = i
-                    diffCount++
-                    if (diffCount > 1) break
-                }
-            }
-            if (diffCount != 1 || diffIdx < 0) continue
-
-            val b1 = geometry.keyForChar(lowerLit[diffIdx]) ?: continue
-            val b2 = geometry.keyForChar(lowerW[diffIdx]) ?: continue
-            val dx = (b1.centerX - b2.centerX) / geometry.averageKeyWidth.coerceAtLeast(1f)
-            val dy = (b1.centerY - b2.centerY) / geometry.averageKeyHeight.coerceAtLeast(1f)
-            if ((dx * dx + dy * dy).toDouble() > NEIGHBOR_RADIUS_SQ) continue
+            if (!isSingleNeighborMiss(lowerLit, lowerW, geometry)) continue
 
             // Require lowercase frequency so capitalized-only proper nouns never hijack lowercase words.
             val candFreq = dictionary.lookupFrequency(lowerW)
