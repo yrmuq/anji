@@ -45,10 +45,11 @@
 
     <string name="section_deepseek">DeepSeek</string>
     <string name="label_deepseek_enable">Включить DeepSeek</string>
-    <string name="hint_server_url">Адрес сервера (https://api.deepseek.com/v1/chat/completions)</string>
+    <string name="hint_server_url">Адрес сервера (https://api.deepseek.com/chat/completions)</string>
     <string name="hint_api_key">API-ключ</string>
-    <string name="hint_model">Модель (например, deepseek-chat)</string>
+    <string name="hint_model">Модель (например, deepseek-flash)</string>
     <string name="btn_save_connection">Сохранить</string>
+    <string name="btn_edit_connection">Редактировать</string>
     <string name="toast_saved">Сохранено</string>
     <string name="label_presets_empty">Пресетов пока нет</string>
     <string name="btn_add_preset">Добавить пресет</string>

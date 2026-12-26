@@ -25,16 +25,19 @@ data class DeepSeekConfig(
     val presets: List<PromptPreset> = emptyList(),
 ) {
     companion object {
-        const val DEFAULT_SERVER_URL = "https://api.deepseek.com/v1/chat/completions"
-        const val DEFAULT_MODEL = "deepseek-chat"
-        val SUGGESTED_MODELS = listOf("deepseek-chat", "deepseek-reasoner")
+        const val DEFAULT_SERVER_URL = "https://api.deepseek.com/chat/completions"
+        const val DEFAULT_MODEL = "deepseek-flash"
+        val SUGGESTED_MODELS = listOf("deepseek-flash", "deepseek-chat", "deepseek-reasoner")
     }
+
+    val hasConnectionDetails: Boolean
+        get() = serverUrl.trim().isNotEmpty() &&
+            apiKey.trim().isNotEmpty() &&
+            model.trim().isNotEmpty()
 
     val isConfigured: Boolean
         get() = enabled &&
-            serverUrl.trim().isNotEmpty() &&
-            apiKey.trim().isNotEmpty() &&
-            model.trim().isNotEmpty() &&
+            hasConnectionDetails &&
             presets.any { it.name.trim().isNotEmpty() && it.prompt.trim().isNotEmpty() }
 
     val validPresets: List<PromptPreset>
@@ -165,6 +168,7 @@ class DeepSeekPlugin(
             return when {
                 trimmed.endsWith("/chat/completions") -> trimmed
                 trimmed.endsWith("/v1") -> "$trimmed/chat/completions"
+                trimmed == "https://api.deepseek.com" -> "$trimmed/chat/completions"
                 else -> trimmed
             }
         }

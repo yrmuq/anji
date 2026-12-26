@@ -45,10 +45,11 @@
 
     <string name="section_deepseek">DeepSeek</string>
     <string name="label_deepseek_enable">Enable DeepSeek</string>
-    <string name="hint_server_url">Server URL (https://api.deepseek.com/v1/chat/completions)</string>
+    <string name="hint_server_url">Server URL (https://api.deepseek.com/chat/completions)</string>
     <string name="hint_api_key">API Key</string>
-    <string name="hint_model">Model (e.g. deepseek-chat)</string>
+    <string name="hint_model">Model (e.g. deepseek-flash)</string>
     <string name="btn_save_connection">Save</string>
+    <string name="btn_edit_connection">Edit</string>
     <string name="toast_saved">Saved</string>
     <string name="label_presets_empty">No presets yet</string>
     <string name="btn_add_preset">Add preset</string>

@@ -69,6 +69,7 @@ class SettingsActivity : AppCompatActivity() {
 
     companion object {
         private const val STATE_SCREEN = "anji_settings_screen"
+        private const val STATE_DS_EDITING = "anji_ds_editing"
     }
 
     private lateinit var preferences: AnjiPreferences
@@ -91,6 +92,7 @@ class SettingsActivity : AppCompatActivity() {
     private var lastInsets = androidx.core.graphics.Insets.NONE
 
     private var deepSeekConnectionContainer: LinearLayout? = null
+    private var deepSeekEditingConnection = false
     private var personalListContainer: LinearLayout? = null
     private var personalSearchInput: EditText? = null
     private var dictListContainer: LinearLayout? = null
@@ -163,6 +165,10 @@ class SettingsActivity : AppCompatActivity() {
         savedInstanceState?.getString(STATE_SCREEN)?.let { saved ->
             currentScreen = runCatching { SettingsScreen.valueOf(saved) }.getOrDefault(SettingsScreen.MAIN)
         }
+        deepSeekEditingConnection = savedInstanceState?.getBoolean(
+            STATE_DS_EDITING,
+            !settings.deepSeek.hasConnectionDetails,
+        ) ?: !settings.deepSeek.hasConnectionDetails
 
         screenHost = FrameLayout(this).apply {
             setBackgroundColor(palette.bg)
@@ -220,6 +226,7 @@ class SettingsActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString(STATE_SCREEN, currentScreen.name)
+        outState.putBoolean(STATE_DS_EDITING, deepSeekEditingConnection)
     }
 
     override fun onResume() {
@@ -706,16 +713,14 @@ class SettingsActivity : AppCompatActivity() {
     // --- Section: DeepSeek Plugin ---
 
     private fun buildDeepSeekCard(): View = AnjiUiComponents.makeCard(this, palette, getString(R.string.section_deepseek)) { box ->
-        box.addView(makeSwitchRow(getString(R.string.label_deepseek_enable), settings.deepSeek.enabled) { checked ->
-            updateSettings { it.copy(deepSeek = it.deepSeek.copy(enabled = checked)) }
-            deepSeekConnectionContainer?.visibility = if (checked) View.VISIBLE else View.GONE
-        })
-
-        // Connection fields + Save button stay hidden while DeepSeek is disabled.
-        val connBox = LinearLayout(this).apply {
+        // Connection wrapper stays hidden while DeepSeek is disabled.
+        val connSection = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = if (settings.deepSeek.enabled) View.VISIBLE else View.GONE
             setPadding(0, dp(6), 0, dp(8))
+        }
+        val fieldsBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
         }
         val urlInput = AnjiUiComponents.makePillInput(
             context = this,
@@ -752,10 +757,17 @@ class SettingsActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { bottomMargin = dp(10) }
         }
-        connBox.addView(urlInput)
-        connBox.addView(keyInput)
-        connBox.addView(modelInput)
-        connBox.addView(
+
+        lateinit var editBtn: View
+        fun syncConnectionMode() {
+            fieldsBox.visibility = if (deepSeekEditingConnection) View.VISIBLE else View.GONE
+            editBtn.visibility = if (deepSeekEditingConnection) View.GONE else View.VISIBLE
+        }
+
+        fieldsBox.addView(urlInput)
+        fieldsBox.addView(keyInput)
+        fieldsBox.addView(modelInput)
+        fieldsBox.addView(
             AnjiUiComponents.makePillButton(
                 context = this,
                 palette = palette,
@@ -771,6 +783,13 @@ class SettingsActivity : AppCompatActivity() {
                         )
                     )
                 }
+                currentFocus?.let { focused ->
+                    val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+                    imm?.hideSoftInputFromWindow(focused.windowToken, 0)
+                    focused.clearFocus()
+                }
+                deepSeekEditingConnection = false
+                syncConnectionMode()
                 Toast.makeText(this@SettingsActivity, R.string.toast_saved, Toast.LENGTH_SHORT).show()
             }.apply {
                 layoutParams = LinearLayout.LayoutParams(
@@ -779,8 +798,39 @@ class SettingsActivity : AppCompatActivity() {
                 )
             }
         )
-        deepSeekConnectionContainer = connBox
-        box.addView(connBox)
+
+        editBtn = AnjiUiComponents.makePillButton(
+            context = this,
+            palette = palette,
+            label = getString(R.string.btn_edit_connection),
+            variant = PillButtonVariant.SECONDARY,
+        ) {
+            urlInput.setText(settings.deepSeek.serverUrl)
+            keyInput.setText(settings.deepSeek.apiKey)
+            modelInput.setText(settings.deepSeek.model)
+            deepSeekEditingConnection = true
+            syncConnectionMode()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+
+        syncConnectionMode()
+        connSection.addView(fieldsBox)
+        connSection.addView(editBtn)
+        deepSeekConnectionContainer = connSection
+
+        box.addView(makeSwitchRow(getString(R.string.label_deepseek_enable), settings.deepSeek.enabled) { checked ->
+            updateSettings { it.copy(deepSeek = it.deepSeek.copy(enabled = checked)) }
+            if (checked && !settings.deepSeek.hasConnectionDetails) {
+                deepSeekEditingConnection = true
+                syncConnectionMode()
+            }
+            deepSeekConnectionContainer?.visibility = if (checked) View.VISIBLE else View.GONE
+        })
+        box.addView(connSection)
 
         // Presets list & Add Preset button remain visible even when DeepSeek is disabled.
         presetsListContainer = LinearLayout(this).apply {

@@ -3,6 +3,7 @@ package com.yrmuq.anji.core.plugin
 import com.yrmuq.anji.core.errors.AnjiErrorCode
 import com.yrmuq.anji.core.errors.AnjiException
 import com.yrmuq.anji.core.gesture.BackspaceSwipeController
+import com.yrmuq.anji.data.AnjiPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -50,9 +51,9 @@ class BackspaceSwipeAndDeepSeekTest {
         // Enabled with 1 preset -> visible on normal field, hidden on password field, runs immediately
         cfg = DeepSeekConfig(
             enabled = true,
-            serverUrl = "https://api.deepseek.com/v1",
+            serverUrl = "https://api.deepseek.com/chat/completions",
             apiKey = "test-key",
-            model = "deepseek-chat",
+            model = "deepseek-flash",
             presets = listOf(preset1),
         )
         assertTrue(plugin.isVisible(isSensitiveField = false))
@@ -73,9 +74,9 @@ class BackspaceSwipeAndDeepSeekTest {
         val preset = PromptPreset("1", "Translate", "Translate")
         val cfg = DeepSeekConfig(
             enabled = true,
-            serverUrl = "https://api.deepseek.com/v1",
+            serverUrl = "https://api.deepseek.com/chat/completions",
             apiKey = "test-key",
-            model = "deepseek-chat",
+            model = "deepseek-flash",
             presets = listOf(preset),
         )
         val plugin = DeepSeekPlugin(configProvider = { cfg })
@@ -100,8 +101,36 @@ class BackspaceSwipeAndDeepSeekTest {
             DeepSeekPlugin.normalizeChatCompletionsUrl("https://api.deepseek.com/v1/"),
         )
         assertEquals(
+            "https://api.deepseek.com/chat/completions",
+            DeepSeekPlugin.normalizeChatCompletionsUrl("https://api.deepseek.com/"),
+        )
+        assertEquals(
             "Hello!",
             DeepSeekPlugin.parseCompletionText("""{"choices":[{"message":{"content":"  Hello!  "}}]}"""),
         )
+    }
+
+    @Test
+    fun deepSeekDefaultsAndLegacyMigration() {
+        assertEquals("https://api.deepseek.com/chat/completions", DeepSeekConfig.DEFAULT_SERVER_URL)
+        assertEquals("deepseek-flash", DeepSeekConfig.DEFAULT_MODEL)
+        assertFalse(DeepSeekConfig().hasConnectionDetails)
+        assertTrue(DeepSeekConfig(apiKey = "sk-123").hasConnectionDetails)
+
+        // Official legacy defaults migrate automatically
+        val (migratedUrl, migratedModel) = AnjiPreferences.migrateLegacyDeepSeekDefaults(
+            serverUrl = "https://api.deepseek.com/v1/chat/completions",
+            model = "deepseek-chat",
+        )
+        assertEquals("https://api.deepseek.com/chat/completions", migratedUrl)
+        assertEquals("deepseek-flash", migratedModel)
+
+        // Custom third-party server keeps user's URL and model intact
+        val (customUrl, customModel) = AnjiPreferences.migrateLegacyDeepSeekDefaults(
+            serverUrl = "https://my-proxy.example/v1/chat/completions",
+            model = "deepseek-chat",
+        )
+        assertEquals("https://my-proxy.example/v1/chat/completions", customUrl)
+        assertEquals("deepseek-chat", customModel)
     }
 }

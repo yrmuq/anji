@@ -47,7 +47,29 @@ class AnjiPreferences(context: Context) {
     companion object {
         private const val PREFS_NAME = "anji_preferences"
         private const val KEY_SCHEMA_VERSION = "schema_version"
-        private const val CURRENT_SCHEMA_VERSION = 1
+        private const val CURRENT_SCHEMA_VERSION = 2
+        private const val LEGACY_DS_URL_V1 = "https://api.deepseek.com/v1/chat/completions"
+        private const val LEGACY_DS_URL_V1_BASE = "https://api.deepseek.com/v1"
+        private const val LEGACY_DS_MODEL = "deepseek-chat"
+
+        internal fun migrateLegacyDeepSeekDefaults(
+            serverUrl: String?,
+            model: String?,
+        ): Pair<String?, String?> {
+            val trimmedUrl = serverUrl?.trim()?.trimEnd('/')
+            val isOfficialDeepSeek = trimmedUrl.isNullOrEmpty() ||
+                trimmedUrl.startsWith("https://api.deepseek.com")
+            val newUrl = when (trimmedUrl) {
+                LEGACY_DS_URL_V1, LEGACY_DS_URL_V1_BASE -> DeepSeekConfig.DEFAULT_SERVER_URL
+                else -> serverUrl
+            }
+            val newModel = if (isOfficialDeepSeek && model?.trim() == LEGACY_DS_MODEL) {
+                DeepSeekConfig.DEFAULT_MODEL
+            } else {
+                model
+            }
+            return newUrl to newModel
+        }
 
         private const val KEY_ACTIVE_LOCALE = "active_locale"
         private const val KEY_VIBRATION = "vibration_enabled"
@@ -71,9 +93,20 @@ class AnjiPreferences(context: Context) {
 
     private fun ensureMigrated() {
         val current = prefs.getInt(KEY_SCHEMA_VERSION, 0)
-        if (current == 0) {
-            prefs.edit().putInt(KEY_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION).apply()
+        if (current >= CURRENT_SCHEMA_VERSION) return
+        val editor = prefs.edit()
+        if (current < 2) {
+            val rawUrl = prefs.getString(KEY_DS_URL, null)
+            val rawModel = prefs.getString(KEY_DS_MODEL, null)
+            val (migratedUrl, migratedModel) = migrateLegacyDeepSeekDefaults(rawUrl, rawModel)
+            if (migratedUrl != rawUrl && migratedUrl != null) {
+                editor.putString(KEY_DS_URL, migratedUrl)
+            }
+            if (migratedModel != rawModel && migratedModel != null) {
+                editor.putString(KEY_DS_MODEL, migratedModel)
+            }
         }
+        editor.putInt(KEY_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION).apply()
     }
 
     fun loadSettings(): KeyboardSettings {
