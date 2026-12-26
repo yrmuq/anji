@@ -1,10 +1,10 @@
 # Module Map
 
 - `.github/workflows/dev-draft.yml` — temporary repo-local GitHub Actions workflow that tests, builds, signs (via separated signing job), and updates the single `dev` draft APK release on `dev` pushes until Android CI is centralized in `yrmuq/.github`.
-- `dictionaries/manifest.json` — pinned `Helium314/aosp-dictionaries` revision and bundled RU/EN `.dict` upstream paths tracked by `renovate.json` and fetched by Gradle `fetchBundledDictionaries`.
+- `dictionaries/manifest.json` — pinned `Helium314/aosp-dictionaries` and `LibreOffice/dictionaries` revisions and bundled RU/EN asset paths tracked by `renovate.json` and fetched by Gradle `fetchBundledDictionaries`.
 - `app/src/main/java/com/yrmuq/anji/core/errors/` — `AnjiErrorCode` and `AnjiException` aligned with `docs/errors.md`.
 - `app/src/main/java/com/yrmuq/anji/core/layout/` — extensible `LanguagePack` contract, `RussianLanguagePack`, `EnglishLanguagePack`, `LanguageRegistry`, and key hitbox `LayoutGeometry`.
-- `app/src/main/java/com/yrmuq/anji/core/dict/` — zero-allocation AOSP v2/v202 binary `.dict` reader (`AospBinaryDict` with lightweight header metadata/date reader) and plain/`.combined` wordlist parser (`TextWordlistDict`) for tests.
+- `app/src/main/java/com/yrmuq/anji/core/dict/` — zero-allocation AOSP v2/v202 binary `.dict` reader (`AospBinaryDict`), lightweight runtime Hunspell overlay (`HunspellOverlayDict`), and plain/`.combined` wordlist parser (`TextWordlistDict`) for tests.
 - `app/src/main/java/com/yrmuq/anji/core/typing/` — `AdaptiveTouchProfile` (bounded per-key & global offset learning), `SpatialBeamDecoder` (`Abyss` single-mode coordinate-aware beam search with substitutions/transpositions/omissions/insertions, hyphen recovery, proper-noun guard, and bigram context), `AutoCapsResolver`, and `NextWordPredictor`.
 - `app/src/main/java/com/yrmuq/anji/core/personal/` — `PersonalDictionary` (manual-only explicit saves, blocklist, personal bigrams, versioned JSON export/import).
 - `app/src/main/java/com/yrmuq/anji/core/gesture/` — `BackspaceSwipeController` (character-by-character swipe-left selection and release deletion).

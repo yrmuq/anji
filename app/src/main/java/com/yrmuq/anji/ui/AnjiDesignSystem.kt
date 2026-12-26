@@ -15,6 +15,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.animation.PathInterpolator
 import android.widget.EditText
@@ -22,6 +23,7 @@ import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -282,17 +284,19 @@ class AnjiPillSwitch(
  * Capsule Slider matching ui-design.html (3.1.1):
  * 26dp capsule track + filled accent pill (min 24dp) + 18dp inner ball (70% alpha)
  * that stretches horizontally to 23.5x16dp while dragging right and scales track Y to 1.06 while dragging.
+ * Scroll-safe: tapping the track does nothing; value changes ONLY when grabbing the circle and dragging horizontally.
  */
 class AnjiCapsuleSlider(
     context: Context,
     private val palette: AnjiUiPalette,
     label: String,
     initialPercent: Int,
+    private val minPercent: Int = 0,
     private val onChanged: (Int) -> Unit,
     private val onReleasePreview: (Int) -> Unit,
 ) : LinearLayout(context) {
 
-    private var valuePercent: Int = initialPercent.coerceIn(0, 100)
+    private var valuePercent: Int = initialPercent.coerceIn(minPercent, 100)
     private val valueLabel: TextView
     private val trackView: SliderTrackView
 
@@ -331,7 +335,11 @@ class AnjiCapsuleSlider(
     }
 
     private inner class SliderTrackView(context: Context) : View(context) {
+        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+        private var thumbArmed = false
         private var isDragging = false
+        private var downX = 0f
+        private var downY = 0f
         private var dragStretch = 0f
         private var trackScale = 1f
         private var stretchAnim: ValueAnimator? = null
@@ -345,46 +353,86 @@ class AnjiCapsuleSlider(
         private val rectF = RectF()
         private val ease = PathInterpolator(0.22f, 1f, 0.36f, 1f)
 
+        private fun normalizedFraction(): Float {
+            val span = (100 - minPercent).coerceAtLeast(1)
+            return ((valuePercent - minPercent).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+        }
+
+        private fun currentBallCenterX(viewWidth: Float): Float {
+            val minFill = dpF(24f)
+            val fillW = (minFill + (viewWidth - minFill) * normalizedFraction()).coerceIn(minFill, viewWidth)
+            return (fillW - dpF(12f)).coerceIn(dpF(12f), (viewWidth - dpF(12f)).coerceAtLeast(dpF(12f)))
+        }
+
         override fun onTouchEvent(event: MotionEvent): Boolean {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                    isDragging = true
-                    animateScale(1.06f)
-                    updateFromX(event.x, checkDirection = false)
+                    val ballCx = currentBallCenterX(width.toFloat().coerceAtLeast(1f))
+                    // Only arm drag when the user touches directly on/near the thumb circle; ignore bar taps.
+                    if (abs(event.x - ballCx) > dpF(26f)) {
+                        thumbArmed = false
+                        isDragging = false
+                        return false
+                    }
+                    thumbArmed = true
+                    isDragging = false
+                    downX = event.x
+                    downY = event.y
                     return true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    updateFromX(event.x, checkDirection = true)
+                    if (!thumbArmed) return false
+                    val dx = event.x - downX
+                    val dy = event.y - downY
+                    if (!isDragging) {
+                        if (abs(dy) > touchSlop && abs(dy) >= abs(dx)) {
+                            // User is scrolling vertically; release control cleanly without changing value.
+                            thumbArmed = false
+                            parent?.requestDisallowInterceptTouchEvent(false)
+                            return false
+                        }
+                        if (abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.3f) {
+                            isDragging = true
+                            parent?.requestDisallowInterceptTouchEvent(true)
+                            animateScale(1.06f)
+                        } else {
+                            return true
+                        }
+                    }
+                    updateFromX(event.x)
                     return true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    parent?.requestDisallowInterceptTouchEvent(false)
+                    val wasDragging = isDragging
+                    thumbArmed = false
                     isDragging = false
+                    parent?.requestDisallowInterceptTouchEvent(false)
                     removeCallbacks(releaseStretchRunnable)
                     animateStretch(0f)
                     animateScale(1f)
-                    onReleasePreview(valuePercent)
-                    return true
+                    if (wasDragging) {
+                        onReleasePreview(valuePercent)
+                    }
+                    return wasDragging
                 }
             }
             return super.onTouchEvent(event)
         }
 
-        private fun updateFromX(x: Float, checkDirection: Boolean) {
+        private fun updateFromX(x: Float) {
             val w = width.toFloat().coerceAtLeast(1f)
             val usable = (w - dpF(24f)).coerceAtLeast(1f)
-            val pct = (((x - dpF(12f)) / usable) * 100f).roundToInt().coerceIn(0, 100)
+            val fraction = ((x - dpF(12f)) / usable).coerceIn(0f, 1f)
+            val span = (100 - minPercent).coerceAtLeast(1)
+            val pct = (minPercent + (fraction * span).roundToInt()).coerceIn(minPercent, 100)
             if (pct != valuePercent) {
-                if (checkDirection) {
-                    if (pct > valuePercent) {
-                        animateStretch(1f)
-                        removeCallbacks(releaseStretchRunnable)
-                        postDelayed(releaseStretchRunnable, 180L)
-                    } else {
-                        removeCallbacks(releaseStretchRunnable)
-                        animateStretch(0f)
-                    }
+                if (pct > valuePercent) {
+                    animateStretch(1f)
+                    removeCallbacks(releaseStretchRunnable)
+                    postDelayed(releaseStretchRunnable, 180L)
+                } else {
+                    removeCallbacks(releaseStretchRunnable)
+                    animateStretch(0f)
                 }
                 valuePercent = pct
                 valueLabel.text = "$valuePercent%"
@@ -433,9 +481,9 @@ class AnjiCapsuleSlider(
             rectF.set(0f, top, w, bottom)
             canvas.drawRoundRect(rectF, radius, radius, trackPaint)
 
-            // Fill capsule: 24dp + (w - 24dp) * pct / 100
+            // Fill capsule: 24dp + (w - 24dp) * fraction
             val minFill = dpF(24f)
-            val fillW = (minFill + (w - minFill) * (valuePercent / 100f)).coerceIn(minFill, w)
+            val fillW = (minFill + (w - minFill) * normalizedFraction()).coerceIn(minFill, w)
             fillPaint.color = palette.accent
             rectF.set(0f, top, fillW, bottom)
             canvas.drawRoundRect(rectF, radius, radius, fillPaint)
@@ -612,6 +660,82 @@ class AnjiPillDropdown(
             path.lineTo(w * 0.75f, h * 0.38f)
             canvas.drawPath(path, paint)
         }
+    }
+}
+
+/**
+ * Crisp vector Back button (pill outline + rounded left arrow) matching ui-design.html.
+ */
+class AnjiBackButton(
+    context: Context,
+    private val palette: AnjiUiPalette,
+    onClick: () -> Unit,
+) : View(context) {
+
+    private var pressed = false
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val rectF = RectF()
+    private val path = Path()
+
+    init {
+        isClickable = true
+        isFocusable = true
+        setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    pressed = true
+                    v.animate().scaleX(0.95f).scaleY(0.95f).setDuration(90L).start()
+                    invalidate()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    pressed = false
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(120L).start()
+                    invalidate()
+                }
+            }
+            false
+        }
+        setOnClickListener { onClick() }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        setMeasuredDimension(dpI(44f), dpI(40f))
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val stroke = dpF(1.5f)
+        val radius = h * 0.5f
+
+        bgPaint.color = if (pressed) palette.surface2 else palette.surface
+        rectF.set(0f, 0f, w, h)
+        canvas.drawRoundRect(rectF, radius, radius, bgPaint)
+
+        borderPaint.color = palette.borderStrong
+        borderPaint.strokeWidth = stroke
+        rectF.set(stroke * 0.5f, stroke * 0.5f, w - stroke * 0.5f, h - stroke * 0.5f)
+        canvas.drawRoundRect(rectF, radius, radius, borderPaint)
+
+        // Clean left arrow (←)
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val arm = dpF(6.5f)
+        arrowPaint.color = palette.text
+        arrowPaint.strokeWidth = dpF(2.1f)
+        canvas.drawLine(cx - arm, cy, cx + arm, cy, arrowPaint)
+        path.reset()
+        path.moveTo(cx - arm + dpF(5.2f), cy - dpF(5.2f))
+        path.lineTo(cx - arm, cy)
+        path.lineTo(cx - arm + dpF(5.2f), cy + dpF(5.2f))
+        canvas.drawPath(path, arrowPaint)
     }
 }
 

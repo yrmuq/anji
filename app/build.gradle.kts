@@ -7,6 +7,7 @@ import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.TaskAction
 import java.io.File
 import java.net.URI
+import java.time.Instant
 
 plugins {
     id("com.android.application")
@@ -135,12 +136,27 @@ abstract class FetchDictionariesTask : DefaultTask() {
         @Suppress("UNCHECKED_CAST")
         val bundled = manifest["bundled"] as List<Map<String, String>>
 
+        @Suppress("UNCHECKED_CAST")
+        val lo = manifest["libreOfficeOverlay"] as Map<String, Any>
+        val loRevision = lo["revision"] as String
+        val loRawBase = (lo["rawBaseUrl"] as String).trimEnd('/')
+        val loFallbackEpoch = (lo["fallbackUpdatedEpochSeconds"] as Number).toLong()
+        @Suppress("UNCHECKED_CAST")
+        val loFiles = lo["files"] as List<Map<String, String>>
+
         val targetDir = File(outputDir.get().asFile, "dictionaries")
         val stampFile = File(targetDir, ".revision")
+        val loMetaFile = File(targetDir, "libreoffice_meta.properties")
+        val expectedStamp = "$revision|$loRevision"
         targetDir.mkdirs()
-        val currentRev = if (stampFile.isFile) stampFile.readText().trim() else ""
-        val allExist = bundled.all { File(targetDir, it["assetName"]!!).length() > 1024L }
-        if (currentRev == revision && allExist) {
+
+        val currentStamp = if (stampFile.isFile) stampFile.readText().trim() else ""
+        val allBaseExist = bundled.all { File(targetDir, it["assetName"]!!).length() > 1024L }
+        val allLoExist = loFiles.all {
+            File(targetDir, it["dicAsset"]!!).length() > 1024L &&
+                File(targetDir, it["affAsset"]!!).length() > 256L
+        } && loMetaFile.isFile
+        if (currentStamp == expectedStamp && allBaseExist && allLoExist) {
             return
         }
 
@@ -156,7 +172,46 @@ abstract class FetchDictionariesTask : DefaultTask() {
             }
             target.writeBytes(bytes)
         }
-        stampFile.writeText(revision + "\n")
+
+        for (entry in loFiles) {
+            for ((assetKey, pathKey) in listOf("dicAsset" to "dicPath", "affAsset" to "affPath")) {
+                val assetName = entry[assetKey]!!
+                val upstreamPath = entry[pathKey]!!
+                val target = File(targetDir, assetName)
+                val url = "$loRawBase/$loRevision/$upstreamPath"
+                logger.lifecycle("Fetching $assetName from $url")
+                val bytes = URI(url).toURL().openStream().use { it.readBytes() }
+                if (bytes.isEmpty()) {
+                    throw GradleException("Downloaded LibreOffice file $assetName is empty")
+                }
+                target.writeBytes(bytes)
+            }
+        }
+
+        val resolvedLoEpoch = resolveGitHubCommitEpoch("LibreOffice/dictionaries", loRevision) ?: loFallbackEpoch
+        loMetaFile.writeText("revision=$loRevision\nupdatedEpochSeconds=$resolvedLoEpoch\n")
+        stampFile.writeText(expectedStamp + "\n")
+    }
+
+    private fun resolveGitHubCommitEpoch(repo: String, sha: String): Long? {
+        return try {
+            val conn = URI("https://api.github.com/repos/$repo/commits/$sha").toURL().openConnection()
+            conn.setRequestProperty("Accept", "application/vnd.github+json")
+            conn.setRequestProperty("User-Agent", "Anji-Gradle-Build")
+            conn.connectTimeout = 8000
+            conn.readTimeout = 8000
+            val text = conn.getInputStream().bufferedReader(Charsets.UTF_8).use { it.readText() }
+            @Suppress("UNCHECKED_CAST")
+            val json = JsonSlurper().parseText(text) as Map<String, Any>
+            @Suppress("UNCHECKED_CAST")
+            val commit = json["commit"] as? Map<String, Any>
+            @Suppress("UNCHECKED_CAST")
+            val committer = commit?.get("committer") as? Map<String, Any>
+            val iso = committer?.get("date") as? String ?: return null
+            Instant.parse(iso).epochSecond
+        } catch (_: Exception) {
+            null
+        }
     }
 }
 

@@ -20,8 +20,10 @@ import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.animation.PathInterpolator
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -82,13 +84,19 @@ class SettingsActivity : AppCompatActivity() {
     private var versionBadgeView: AnjiVersionBadgeView? = null
     private var versionStatusCard: LinearLayout? = null
 
-    private lateinit var rootScroll: ScrollView
-    private lateinit var contentContainer: LinearLayout
+    private lateinit var screenHost: FrameLayout
+    private lateinit var mainScroll: ScrollView
+    private lateinit var mainContainer: LinearLayout
+    private var personalOverlayScroll: ScrollView? = null
+    private var lastInsets = androidx.core.graphics.Insets.NONE
+
     private var deepSeekConnectionContainer: LinearLayout? = null
     private var personalListContainer: LinearLayout? = null
     private var personalSearchInput: EditText? = null
     private var dictListContainer: LinearLayout? = null
     private var presetsListContainer: LinearLayout? = null
+
+    private val slideInterpolator = PathInterpolator(0.22f, 1f, 0.36f, 1f)
 
     private val exportPersonalLauncher =
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
@@ -156,24 +164,34 @@ class SettingsActivity : AppCompatActivity() {
             currentScreen = runCatching { SettingsScreen.valueOf(saved) }.getOrDefault(SettingsScreen.MAIN)
         }
 
-        rootScroll = ScrollView(this).apply {
-            clipToPadding = false
+        screenHost = FrameLayout(this).apply {
             setBackgroundColor(palette.bg)
         }
-        contentContainer = LinearLayout(this).apply {
+        mainScroll = ScrollView(this).apply {
+            clipToPadding = false
+            setBackgroundColor(palette.bg)
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            )
+        }
+        mainContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val pad = dp(16)
             setPadding(pad, pad, pad, dp(24))
         }
-        rootScroll.addView(contentContainer)
+        mainScroll.addView(mainContainer)
+        screenHost.addView(mainScroll)
 
-        ViewCompat.setOnApplyWindowInsetsListener(rootScroll) { view, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(screenHost) { _, insets ->
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or
                     WindowInsetsCompat.Type.displayCutout() or
                     WindowInsetsCompat.Type.ime()
             )
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            lastInsets = bars
+            mainScroll.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            personalOverlayScroll?.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
 
@@ -182,7 +200,7 @@ class SettingsActivity : AppCompatActivity() {
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
                     if (currentScreen == SettingsScreen.PERSONAL_DICTIONARY) {
-                        openScreen(SettingsScreen.MAIN)
+                        closePersonalDictionary(animated = true)
                     } else {
                         isEnabled = false
                         onBackPressedDispatcher.onBackPressed()
@@ -191,8 +209,11 @@ class SettingsActivity : AppCompatActivity() {
             },
         )
 
-        setContentView(rootScroll)
-        renderCurrentScreen()
+        setContentView(screenHost)
+        renderMainPage()
+        if (currentScreen == SettingsScreen.PERSONAL_DICTIONARY) {
+            openPersonalDictionary(animated = false)
+        }
         checkForAppUpdateAsync()
     }
 
@@ -205,11 +226,10 @@ class SettingsActivity : AppCompatActivity() {
         super.onResume()
         personalDict = runCatching { preferences.loadPersonalDictionary() }.getOrDefault(personalDict)
         val enabledNow = isKeyboardEnabled()
-        if (currentScreen == SettingsScreen.MAIN && lastKnownEnabled != null && lastKnownEnabled != enabledNow) {
-            renderCurrentScreen()
-        } else {
-            refreshPersonalList()
+        if (lastKnownEnabled != null && lastKnownEnabled != enabledNow) {
+            renderMainPage()
         }
+        refreshPersonalList()
     }
 
     override fun onDestroy() {
@@ -242,43 +262,115 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
-    private fun openScreen(screen: SettingsScreen) {
-        currentScreen = screen
-        renderCurrentScreen()
-        rootScroll.scrollTo(0, 0)
+    // --- Slide Navigation (Right-to-Left open, Left-to-Right return) ---
+
+    private fun openPersonalDictionary(animated: Boolean) {
+        personalOverlayScroll?.let { screenHost.removeView(it) }
+        currentScreen = SettingsScreen.PERSONAL_DICTIONARY
+
+        val overlayScroll = ScrollView(this).apply {
+            clipToPadding = false
+            setBackgroundColor(palette.bg)
+            setPadding(lastInsets.left, lastInsets.top, lastInsets.right, lastInsets.bottom)
+            isClickable = true
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            )
+        }
+        val overlayContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = dp(16)
+            setPadding(pad, pad, pad, dp(24))
+        }
+        populatePersonalDictionaryContent(overlayContent)
+        overlayScroll.addView(overlayContent)
+        personalOverlayScroll = overlayScroll
+        screenHost.addView(overlayScroll)
+
+        if (!animated) {
+            mainScroll.translationX = -resources.displayMetrics.widthPixels * 0.22f
+            mainScroll.alpha = 0.6f
+            overlayScroll.translationX = 0f
+            return
+        }
+
+        val w = screenHost.width.takeIf { it > 0 }?.toFloat() ?: resources.displayMetrics.widthPixels.toFloat()
+        overlayScroll.translationX = w
+        overlayScroll.animate()
+            .translationX(0f)
+            .setDuration(260L)
+            .setInterpolator(slideInterpolator)
+            .start()
+        mainScroll.animate()
+            .translationX(-w * 0.22f)
+            .alpha(0.6f)
+            .setDuration(260L)
+            .setInterpolator(slideInterpolator)
+            .start()
     }
 
-    private fun renderCurrentScreen() {
-        contentContainer.removeAllViews()
-        deepSeekConnectionContainer = null
+    private fun closePersonalDictionary(animated: Boolean) {
+        val overlay = personalOverlayScroll
+        currentScreen = SettingsScreen.MAIN
         personalListContainer = null
         personalSearchInput = null
+        if (overlay == null) {
+            mainScroll.translationX = 0f
+            mainScroll.alpha = 1f
+            return
+        }
+        if (!animated) {
+            screenHost.removeView(overlay)
+            personalOverlayScroll = null
+            mainScroll.translationX = 0f
+            mainScroll.alpha = 1f
+            return
+        }
+        val w = screenHost.width.takeIf { it > 0 }?.toFloat() ?: resources.displayMetrics.widthPixels.toFloat()
+        mainScroll.animate()
+            .translationX(0f)
+            .alpha(1f)
+            .setDuration(240L)
+            .setInterpolator(slideInterpolator)
+            .start()
+        overlay.animate()
+            .translationX(w)
+            .setDuration(240L)
+            .setInterpolator(slideInterpolator)
+            .withEndAction {
+                screenHost.removeView(overlay)
+                if (personalOverlayScroll === overlay) {
+                    personalOverlayScroll = null
+                }
+            }
+            .start()
+    }
+
+    // --- Main Single-Page Settings ---
+
+    private fun renderMainPage() {
+        mainContainer.removeAllViews()
+        deepSeekConnectionContainer = null
         dictListContainer = null
         presetsListContainer = null
         versionBadgeView = null
         versionStatusCard = null
 
-        when (currentScreen) {
-            SettingsScreen.MAIN -> renderMainPage()
-            SettingsScreen.PERSONAL_DICTIONARY -> renderPersonalDictionaryScreen()
-        }
-    }
-
-    private fun renderMainPage() {
         val enabled = isKeyboardEnabled()
         lastKnownEnabled = enabled
 
         if (!enabled) {
-            contentContainer.addView(buildEnableCard())
+            mainContainer.addView(buildEnableCard())
         } else {
-            contentContainer.addView(buildVersionBannerCard())
+            mainContainer.addView(buildVersionBannerCard())
         }
 
-        contentContainer.addView(buildAppearanceCard())
-        contentContainer.addView(buildSoundHapticsCard())
-        contentContainer.addView(buildTypingCard())
-        contentContainer.addView(buildDictionariesCard())
-        contentContainer.addView(buildDeepSeekCard())
+        mainContainer.addView(buildAppearanceCard())
+        mainContainer.addView(buildSoundHapticsCard())
+        mainContainer.addView(buildTypingCard())
+        mainContainer.addView(buildDictionariesCard())
+        mainContainer.addView(buildDeepSeekCard())
     }
 
     // --- Top Block: Enable (when disabled) OR Compact Version Status (when enabled) ---
@@ -406,15 +498,28 @@ class SettingsActivity : AppCompatActivity() {
         return enabledViaImm || enabledViaSecure || activeViaImm
     }
 
-    // --- Section: Appearance ---
+    // --- Section: Appearance (Order: Language -> Theme -> Material You) ---
 
     private fun buildAppearanceCard(): View = AnjiUiComponents.makeCard(this, palette, getString(R.string.cat_appearance)) { box ->
-        box.addView(makeSwitchRow(getString(R.string.label_material_you), settings.dynamicColorEnabled) { checked ->
-            if (checked != settings.dynamicColorEnabled) {
-                updateSettings { it.copy(dynamicColorEnabled = checked) }
-                recreate()
+        val langLabels = listOf(
+            getString(R.string.lang_system),
+            "English",
+            "Русский",
+        )
+        val langValues = listOf(AppLanguageMode.SYSTEM, AppLanguageMode.EN, AppLanguageMode.RU)
+        box.addView(
+            makeDropdownRow(
+                label = getString(R.string.label_app_language),
+                options = langLabels,
+                initialIndex = langValues.indexOf(settings.appLanguage),
+            ) { idx ->
+                val mode = langValues[idx]
+                if (mode != settings.appLanguage) {
+                    updateSettings { it.copy(appLanguage = mode) }
+                    applyAppLanguage(mode)
+                }
             }
-        })
+        )
 
         val themeLabels = listOf(
             getString(R.string.theme_system),
@@ -437,25 +542,12 @@ class SettingsActivity : AppCompatActivity() {
             }
         )
 
-        val langLabels = listOf(
-            getString(R.string.lang_system),
-            "English",
-            "Русский",
-        )
-        val langValues = listOf(AppLanguageMode.SYSTEM, AppLanguageMode.EN, AppLanguageMode.RU)
-        box.addView(
-            makeDropdownRow(
-                label = getString(R.string.label_app_language),
-                options = langLabels,
-                initialIndex = langValues.indexOf(settings.appLanguage),
-            ) { idx ->
-                val mode = langValues[idx]
-                if (mode != settings.appLanguage) {
-                    updateSettings { it.copy(appLanguage = mode) }
-                    applyAppLanguage(mode)
-                }
+        box.addView(makeSwitchRow(getString(R.string.label_material_you), settings.dynamicColorEnabled) { checked ->
+            if (checked != settings.dynamicColorEnabled) {
+                updateSettings { it.copy(dynamicColorEnabled = checked) }
+                recreate()
             }
-        )
+        })
     }
 
     // --- Section: Sound & Vibration ---
@@ -469,8 +561,9 @@ class SettingsActivity : AppCompatActivity() {
                 context = this,
                 palette = palette,
                 label = getString(R.string.label_vibration_strength),
-                initialPercent = settings.vibrationStrength,
-                onChanged = { pct -> updateSettings { it.copy(vibrationStrength = pct) } },
+                initialPercent = settings.vibrationStrength.coerceIn(1, 100),
+                minPercent = 1,
+                onChanged = { pct -> updateSettings { it.copy(vibrationStrength = pct.coerceIn(1, 100)) } },
                 onReleasePreview = { pct -> triggerPreviewVibration(pct) },
             )
         )
@@ -484,6 +577,7 @@ class SettingsActivity : AppCompatActivity() {
                 palette = palette,
                 label = getString(R.string.label_sound_volume),
                 initialPercent = settings.soundVolume,
+                minPercent = 0,
                 onChanged = { pct -> updateSettings { it.copy(soundVolume = pct) } },
                 onReleasePreview = { pct ->
                     previewSoundEngine.playKeypress(
@@ -496,8 +590,10 @@ class SettingsActivity : AppCompatActivity() {
         )
     }
 
-    private fun triggerPreviewVibration(strength: Int) {
-        if (strength <= 0) return
+    private fun triggerPreviewVibration(visualPercent: Int) {
+        val visual = visualPercent.coerceIn(1, 100)
+        // Visual 1..100% maps smoothly to physical 1..30%
+        val physical = 1 + ((visual - 1) * 29) / 99
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 (getSystemService(VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
@@ -505,8 +601,8 @@ class SettingsActivity : AppCompatActivity() {
                 @Suppress("DEPRECATION")
                 getSystemService(VIBRATOR_SERVICE) as? Vibrator
             }
-            val durationMs = (7L + (strength * 19L) / 100L).coerceIn(7L, 26L)
-            val amplitude = (25 + (strength * 230) / 100).coerceIn(1, 255)
+            val durationMs = (6L + (physical * 24L) / 100L).coerceIn(6L, 14L)
+            val amplitude = (15 + (physical * 215) / 100).coerceIn(1, 80)
             vibrator?.vibrate(VibrationEffect.createOneShot(durationMs, amplitude))
         }
     }
@@ -521,9 +617,7 @@ class SettingsActivity : AppCompatActivity() {
                 label = getString(R.string.btn_reset_touch_profile),
                 variant = PillButtonVariant.SECONDARY,
             ) {
-                val empty = AdaptiveTouchProfile()
-                runCatching { preferences.saveAdaptiveTouchProfile(empty) }
-                Toast.makeText(this@SettingsActivity, R.string.toast_touch_reset, Toast.LENGTH_SHORT).show()
+                confirmResetTouchProfile()
             }.apply {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -533,7 +627,27 @@ class SettingsActivity : AppCompatActivity() {
         )
     }
 
-    // --- Section: Dictionaries ---
+    private fun confirmResetTouchProfile() {
+        showStyledDialog(
+            titleText = getString(R.string.btn_reset_touch_profile),
+            positiveLabel = getString(R.string.btn_confirm_reset),
+            positiveVariant = PillButtonVariant.DANGER,
+            populateBody = { body ->
+                body.addView(TextView(this).apply {
+                    text = getString(R.string.dialog_reset_touch_confirm)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    setTextColor(palette.muted)
+                })
+            },
+            onConfirm = {
+                val empty = AdaptiveTouchProfile()
+                runCatching { preferences.saveAdaptiveTouchProfile(empty) }
+                Toast.makeText(this@SettingsActivity, R.string.toast_touch_reset, Toast.LENGTH_SHORT).show()
+            },
+        )
+    }
+
+    // --- Section: Dictionaries (Russian, English, LibreOffice + My Dictionary button) ---
 
     private fun buildDictionariesCard(): View = AnjiUiComponents.makeCard(this, palette, getString(R.string.cat_dictionaries)) { box ->
         dictListContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -547,7 +661,7 @@ class SettingsActivity : AppCompatActivity() {
                 label = getString(R.string.section_personal_dict),
                 variant = PillButtonVariant.SECONDARY,
             ) {
-                openScreen(SettingsScreen.PERSONAL_DICTIONARY)
+                openPersonalDictionary(animated = true)
             }.apply {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -563,11 +677,6 @@ class SettingsActivity : AppCompatActivity() {
         val list = dictRepo.listInstalled()
         val formatter = SimpleDateFormat("dd.MM.yyyy", Locale.getDefault())
         for (info in list) {
-            val langTitle = when (info.locale.lowercase()) {
-                "ru" -> "Русский"
-                "en" -> "English"
-                else -> info.locale.uppercase()
-            }
             val dateLabel = if (info.updatedAtEpochSeconds > 0L) {
                 getString(R.string.dict_updated_on, formatter.format(Date(info.updatedAtEpochSeconds * 1000L)))
             } else {
@@ -579,7 +688,7 @@ class SettingsActivity : AppCompatActivity() {
                 setPadding(0, dp(5), 0, dp(5))
             }
             row.addView(TextView(this).apply {
-                text = langTitle
+                text = info.displayTitle
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                 setTextColor(palette.text)
@@ -810,9 +919,9 @@ class SettingsActivity : AppCompatActivity() {
         )
     }
 
-    // --- Dedicated Screen: My Dictionary ---
+    // --- Dedicated Screen: My Dictionary (Manual one-by-one deletion with confirmation) ---
 
-    private fun renderPersonalDictionaryScreen() {
+    private fun populatePersonalDictionaryContent(container: LinearLayout) {
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -822,14 +931,10 @@ class SettingsActivity : AppCompatActivity() {
             ).apply { bottomMargin = dp(14) }
         }
         header.addView(
-            AnjiUiComponents.makePillButton(
-                context = this,
-                palette = palette,
-                label = "‹",
-                variant = PillButtonVariant.SECONDARY,
-            ) {
-                openScreen(SettingsScreen.MAIN)
+            AnjiBackButton(this, palette) {
+                closePersonalDictionary(animated = true)
             }.apply {
+                contentDescription = getString(R.string.cd_back)
                 layoutParams = LinearLayout.LayoutParams(dp(44), dp(40)).apply { marginEnd = dp(12) }
             }
         )
@@ -839,9 +944,9 @@ class SettingsActivity : AppCompatActivity() {
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(palette.text)
         })
-        contentContainer.addView(header)
+        container.addView(header)
 
-        contentContainer.addView(
+        container.addView(
             AnjiUiComponents.makeCard(this, palette, heading = null) { box ->
                 personalSearchInput = AnjiUiComponents.makePillInput(
                     context = this,
@@ -865,7 +970,7 @@ class SettingsActivity : AppCompatActivity() {
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT,
-                    ).apply { bottomMargin = dp(8) }
+                    ).apply { bottomMargin = dp(10) }
                 }
                 actionRow.addView(
                     AnjiUiComponents.makePillButton(
@@ -909,47 +1014,10 @@ class SettingsActivity : AppCompatActivity() {
                 )
                 box.addView(actionRow)
 
-                box.addView(
-                    AnjiUiComponents.makePillButton(
-                        context = this,
-                        palette = palette,
-                        label = getString(R.string.btn_clear_personal),
-                        variant = PillButtonVariant.DANGER,
-                    ) {
-                        confirmClearPersonalDictionary()
-                    }.apply {
-                        layoutParams = LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.MATCH_PARENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT,
-                        ).apply { bottomMargin = dp(10) }
-                    }
-                )
-
                 personalListContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
                 box.addView(personalListContainer)
                 refreshPersonalList()
             }
-        )
-    }
-
-    private fun confirmClearPersonalDictionary() {
-        showStyledDialog(
-            titleText = getString(R.string.btn_clear_personal),
-            positiveLabel = getString(R.string.btn_clear_personal),
-            positiveVariant = PillButtonVariant.DANGER,
-            populateBody = { body ->
-                body.addView(TextView(this).apply {
-                    text = getString(R.string.dialog_clear_personal_confirm)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                    setTextColor(palette.muted)
-                })
-            },
-            onConfirm = {
-                personalDict.clearAll()
-                runCatching { preferences.savePersonalDictionary(personalDict) }
-                refreshPersonalList()
-                Toast.makeText(this, R.string.toast_personal_cleared, Toast.LENGTH_SHORT).show()
-            },
         )
     }
 
@@ -990,13 +1058,31 @@ class SettingsActivity : AppCompatActivity() {
                     label = getString(R.string.btn_delete),
                     variant = PillButtonVariant.DANGER,
                 ) {
-                    personalDict.removeOrBlock(entry.word, entry.locale, suppressSystemSuggestion = false)
-                    runCatching { preferences.savePersonalDictionary(personalDict) }
-                    refreshPersonalList()
+                    confirmDeletePersonalWord(entry.word, entry.locale)
                 }
             )
             container.addView(row)
         }
+    }
+
+    private fun confirmDeletePersonalWord(word: String, locale: String) {
+        showStyledDialog(
+            titleText = getString(R.string.btn_delete),
+            positiveLabel = getString(R.string.btn_delete),
+            positiveVariant = PillButtonVariant.DANGER,
+            populateBody = { body ->
+                body.addView(TextView(this).apply {
+                    text = getString(R.string.dialog_delete_word_confirm, word)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    setTextColor(palette.muted)
+                })
+            },
+            onConfirm = {
+                personalDict.removeOrBlock(word, locale, suppressSystemSuggestion = false)
+                runCatching { preferences.savePersonalDictionary(personalDict) }
+                refreshPersonalList()
+            },
+        )
     }
 
     private fun showAddPersonalWordDialog() {
@@ -1052,6 +1138,7 @@ class SettingsActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             )
         }
+        // Only the pill switch itself is clickable so brushing row text while scrolling never toggles settings.
         val sw = AnjiPillSwitch(this, palette, initial, onChange)
         row.addView(TextView(this).apply {
             text = label
@@ -1060,7 +1147,6 @@ class SettingsActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(12)
             }
-            setOnClickListener { sw.toggle() }
         })
         row.addView(sw)
         return row

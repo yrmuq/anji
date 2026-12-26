@@ -150,11 +150,13 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         activePack = languageRegistry.get(settings.activeLocale)
         preferences.registerListener(prefListener)
 
-        // Preload RU and EN dictionaries off main thread so first keystroke is instant.
+        // Preload RU and EN dictionaries + LibreOffice overlays off main thread so typing is instant.
         scope.launch(Dispatchers.IO) {
             dictionaryRepo.getDictionary(activePack.code)
+            dictionaryRepo.getOverlayDictionary(activePack.code)
             val other = languageRegistry.nextAfter(activePack.code)
             dictionaryRepo.getDictionary(other.code)
+            dictionaryRepo.getOverlayDictionary(other.code)
         }
     }
 
@@ -630,7 +632,10 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                 pendingIdleSaveWord = null
                 applyThemeAndLayout()
                 refreshSuggestionsAsync()
-                scope.launch(Dispatchers.IO) { dictionaryRepo.getDictionary(activePack.code) }
+                scope.launch(Dispatchers.IO) {
+                    dictionaryRepo.getDictionary(activePack.code)
+                    dictionaryRepo.getOverlayDictionary(activePack.code)
+                }
             }
             KeyAction.BACKSPACE -> handleBackspaceTap(ic)
             KeyAction.SPACE -> handleSpaceTap(ic)
@@ -734,7 +739,9 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
     override fun onKeyFeedback(action: KeyAction, keyXRatio: Float) {
         if (settings.vibrationEnabled && settings.vibrationStrength > 0) {
-            val strength = settings.vibrationStrength.coerceIn(1, 100)
+            // Visual slider 1..100% maps to physical 1..30% so haptics stay crisp and subtle.
+            val visual = settings.vibrationStrength.coerceIn(1, 100)
+            val physical = 1 + ((visual - 1) * 29) / 99
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     (getSystemService(VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
@@ -742,8 +749,8 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                     @Suppress("DEPRECATION")
                     getSystemService(VIBRATOR_SERVICE) as? Vibrator
                 }
-                val durationMs = (7L + (strength * 19L) / 100L).coerceIn(7L, 26L)
-                val amplitude = (25 + (strength * 230) / 100).coerceIn(1, 255)
+                val durationMs = (6L + (physical * 24L) / 100L).coerceIn(6L, 14L)
+                val amplitude = (15 + (physical * 215) / 100).coerceIn(1, 80)
                 vibrator?.vibrate(VibrationEffect.createOneShot(durationMs, amplitude))
             } else {
                 keyboardView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
@@ -1013,12 +1020,14 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         val touchesSnapshot = currentTouches.toList()
         val loc = activePack.code
         val dict = if (!isSensitiveField) dictionaryRepo.getDictionary(loc) else null
+        val overlay = if (!isSensitiveField) dictionaryRepo.getOverlayDictionary(loc) else null
 
-        // Resolve Abyss autocorrect synchronously right on word boundary using warm trie cache.
+        // Resolve Abyss autocorrect synchronously right on word boundary using warm trie cache + LibreOffice overlay.
         val corrected = if (!isSensitiveField && original.length >= 2) {
             val litFreq = dict?.lookupFrequency(original) ?: 0
+            val litOverlay = overlay?.contains(original) == true
             val litPersonal = personalDictionary.contains(original, loc)
-            val skipDecode = litPersonal || litFreq >= 100
+            val skipDecode = litPersonal || litFreq >= 100 || (litFreq == 0 && litOverlay)
             if (skipDecode) {
                 null
             } else {
@@ -1032,6 +1041,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                     personalDictionary = personalDictionary,
                     previousWord = previousWord,
                     mode = AutocorrectMode.ABYSS,
+                    overlayDictionary = overlay,
                 ).autocorrectWord
             }
         } else {
@@ -1069,7 +1079,9 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                 pendingIdleSaveWord = null
             } else {
                 lastAutoCorrection = null
-                val known = (dict?.lookupFrequency(committed) ?: 0) > 0 || personalDictionary.contains(committed, loc)
+                val known = (dict?.lookupFrequency(committed) ?: 0) > 0 ||
+                    overlay?.contains(committed) == true ||
+                    personalDictionary.contains(committed, loc)
                 if (known) {
                     personalDictionary.recordKnownWordUse(committed, loc)
                     pendingIdleSaveWord = null
@@ -1142,12 +1154,18 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             if (isSensitiveField) return@Runnable
             if (composingText.toString() == literal && literal.length >= 2) {
                 val dict = dictionaryRepo.getDictionary(loc)
-                val known = (dict?.lookupFrequency(literal) ?: 0) > 0 || personalDictionary.contains(literal, loc)
+                val overlay = dictionaryRepo.getOverlayDictionary(loc)
+                val known = (dict?.lookupFrequency(literal) ?: 0) > 0 ||
+                    overlay?.contains(literal) == true ||
+                    personalDictionary.contains(literal, loc)
                 offerSaveWord = if (!known) literal else null
                 renderSuggestionBar()
             } else if (composingText.isEmpty() && idleCandidate != null && pendingIdleSaveWord == idleCandidate) {
                 val dict = dictionaryRepo.getDictionary(loc)
-                val known = (dict?.lookupFrequency(idleCandidate) ?: 0) > 0 || personalDictionary.contains(idleCandidate, loc)
+                val overlay = dictionaryRepo.getOverlayDictionary(loc)
+                val known = (dict?.lookupFrequency(idleCandidate) ?: 0) > 0 ||
+                    overlay?.contains(idleCandidate) == true ||
+                    personalDictionary.contains(idleCandidate, loc)
                 revertedUnknownWord = if (!known) idleCandidate else null
                 renderSuggestionBar()
             }

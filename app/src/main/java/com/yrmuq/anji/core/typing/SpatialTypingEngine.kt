@@ -1,5 +1,6 @@
 package com.yrmuq.anji.core.typing
 
+import com.yrmuq.anji.core.dict.HunspellOverlayDict
 import com.yrmuq.anji.core.dict.TrieDictionary
 import com.yrmuq.anji.core.errors.AnjiErrorCode
 import com.yrmuq.anji.core.errors.AnjiException
@@ -314,6 +315,7 @@ class SpatialBeamDecoder {
         personalDictionary: PersonalDictionary,
         previousWord: String?,
         mode: AutocorrectMode = AutocorrectMode.ABYSS,
+        overlayDictionary: HunspellOverlayDict? = null,
     ): TypingPredictions {
         if (literalWord.isEmpty() || touches.isEmpty()) {
             return TypingPredictions(emptyList(), null, null)
@@ -396,8 +398,9 @@ class SpatialBeamDecoder {
         }
 
         val literalFreq = dictionary?.lookupFrequency(literalWord) ?: 0
+        val literalInOverlay = overlayDictionary?.contains(literalWord) == true
         val literalInPersonal = personalDictionary.contains(literalWord, loc)
-        val literalIsKnown = (literalFreq > 0 && !personalDictionary.isBlocked(literalWord, loc)) || literalInPersonal
+        val literalIsKnown = ((literalFreq > 0 || literalInOverlay) && !personalDictionary.isBlocked(literalWord, loc)) || literalInPersonal
 
         val sorted = candidates.values
             .filter { it.word.length in minAllowedLen..maxAllowedLen && it.word.none { ch -> ch.isWhitespace() } }
@@ -405,7 +408,7 @@ class SpatialBeamDecoder {
         val top = sorted.firstOrNull()
         val literalCandidate = candidates[literalWord.lowercase()]
 
-        val autocorrectWord = chooseAutocorrectAbyss(
+        var autocorrectWord = chooseAutocorrectAbyss(
             literalWord = literalWord,
             literalIsKnown = literalIsKnown,
             literalInPersonal = literalInPersonal,
@@ -418,6 +421,9 @@ class SpatialBeamDecoder {
             minAllowedLen = minAllowedLen,
             maxAllowedLen = maxAllowedLen,
         )
+        if (autocorrectWord == null && !literalIsKnown && overlayDictionary != null && mode == AutocorrectMode.ABYSS) {
+            autocorrectWord = overlayDictionary.findCloseNeighborCorrection(literalWord, geometry)
+        }
 
         // Build final 3-slot suggestion bar (center primary, left/right alternatives)
         val finalSuggestions = ArrayList<SuggestionCandidate>(3)

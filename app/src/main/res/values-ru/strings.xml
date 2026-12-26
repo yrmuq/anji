@@ -13,19 +13,20 @@
     <string name="version_header_format">Anji: %1$s</string>
     <string name="cd_up_to_date">Последняя версия</string>
     <string name="cd_update_available">Доступно обновление</string>
+    <string name="cd_back">Назад</string>
 
     <string name="section_typing">Ввод</string>
-    <string name="label_vibration">Вибрация при нажатии</string>
+    <string name="label_vibration">Вибрация нажатия</string>
     <string name="label_vibration_strength">Сила вибрации</string>
-    <string name="label_sound">Звук при нажатии</string>
-    <string name="label_sound_volume">Громкость звука нажатий</string>
-    <string name="btn_reset_touch_profile">Сбросить подстройку под промахи</string>
-    <string name="toast_touch_reset">Подстройка под промахи сброшена</string>
+    <string name="label_sound">Звук нажатия</string>
+    <string name="label_sound_volume">Громкость</string>
+    <string name="btn_reset_touch_profile">Сбросить подстройку</string>
+    <string name="btn_confirm_reset">Сбросить</string>
+    <string name="dialog_reset_touch_confirm">Сбросить накопленную подстройку под промахи?</string>
+    <string name="toast_touch_reset">Подстройка сброшена</string>
 
     <string name="section_personal_dict">Мой словарь</string>
-    <string name="btn_clear_personal">Очистить словарь</string>
-    <string name="dialog_clear_personal_confirm">Удалить все сохранённые слова из «Моего словаря»?</string>
-    <string name="toast_personal_cleared">Личный словарь очищен</string>
+    <string name="dialog_delete_word_confirm">Удалить слово «%1$s» из «Моего словаря»?</string>
     <string name="hint_search_personal">Поиск сохранённых слов…</string>
     <string name="btn_add_word">Добавить</string>
     <string name="btn_export">Экспорт</string>
@@ -51,15 +52,15 @@
     <string name="toast_saved">Сохранено</string>
     <string name="label_presets_empty">Пресетов пока нет</string>
     <string name="btn_add_preset">Добавить пресет</string>
-    <string name="hint_preset_name">Название (например, Перевод на EN)</string>
-    <string name="hint_preset_prompt">Промпт, который отправится вместе с текстом…</string>
+    <string name="hint_preset_name">Название</string>
+    <string name="hint_preset_prompt">Промт</string>
 
     <string name="label_material_you">Material You</string>
     <string name="label_theme">Тема</string>
     <string name="theme_system">Системная</string>
     <string name="theme_light">Светлая</string>
     <string name="theme_dark">Тёмная</string>
-    <string name="label_app_language">Язык интерфейса</string>
+    <string name="label_app_language">Язык</string>
     <string name="lang_system">Системный</string>
 
     <string name="cd_toggle_tools">Панель инструментов</string>
