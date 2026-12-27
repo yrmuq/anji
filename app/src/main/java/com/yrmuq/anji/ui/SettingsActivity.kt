@@ -27,6 +27,7 @@ import android.text.style.ForegroundColorSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.animation.PathInterpolator
 import android.view.inputmethod.InputMethodManager
 import android.widget.CheckBox
@@ -69,6 +70,10 @@ import com.yrmuq.anji.ime.KeySoundEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -85,6 +90,7 @@ private enum class SettingsScreen {
 class SettingsActivity : AppCompatActivity() {
 
     companion object {
+        private const val PAGE_SIZE = 24
         private const val STATE_EXPORT = "anji_export_sections"
         private const val STATE_SCREEN = "anji_settings_screen"
         private const val STATE_DS_EDITING = "anji_ds_editing"
@@ -92,15 +98,21 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private lateinit var preferences: AnjiPreferences
+    private val localNetwork = LocalNetworkAccess(this)
+    private val edits = Mutex()
     private lateinit var dictRepo: DictionaryRepository
     private lateinit var previewSoundEngine: KeySoundEngine
     private var settings = KeyboardSettings()
     private var personalDict = PersonalDictionary()
+    private var searchJob: Job? = null
+    private var personalPage = 0
+    private var rulePage = 0
+    private var presetPage = 0
     private var currentScreen = SettingsScreen.MAIN
     private var palette: AnjiUiPalette = AnjiUiPalette.DARK_FIXED
 
     private var lastKnownEnabled: Boolean? = null
-    private var updateCheckResult: UpdateCheckResult = UpdateCheckResult.UpToDate
+    private var updateCheckResult: UpdateCheckResult = UpdateCheckResult.Unavailable
     private var versionBadgeView: AnjiVersionBadgeView? = null
     private var versionStatusRow: LinearLayout? = null
 
@@ -177,15 +189,23 @@ class SettingsActivity : AppCompatActivity() {
     private val importLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             backupTask(AnjiErrorCode.BACKUP_IMPORT, {
-                checkNotNull(contentResolver.openInputStream(uri)).use { AnjiBackup.read(it) }
+                checkNotNull(contentResolver.openInputStream(uri)).use { AnjiBackup.readAvailable(it) }
             }) { showBackupDialog(it) }
         }
     }
 
     private fun <T> backupTask(error: AnjiErrorCode, task: () -> T, done: (T) -> Unit) {
+        storageAction(error) { done(withContext(Dispatchers.IO) { task() }) }
+    }
+
+    private fun storageAction(
+        error: AnjiErrorCode = AnjiErrorCode.PREFERENCES_SAVE,
+        onFailure: () -> Unit = {},
+        action: suspend () -> Unit,
+    ) {
         lifecycleScope.launch {
-            val result = try {
-                withContext(Dispatchers.IO) { task() }
+            try {
+                action()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -195,30 +215,56 @@ class SettingsActivity : AppCompatActivity() {
                     AnjiErrorCode.BACKUP_SIZE -> R.string.backup_too_large
                     AnjiErrorCode.BACKUP_EXPORT -> R.string.backup_write_failed
                     AnjiErrorCode.BACKUP_IMPORT -> R.string.backup_read_failed
+                    AnjiErrorCode.PERSONAL_DICT_LIMIT -> R.string.dictionary_limit
+                    AnjiErrorCode.PREFERENCES_SAVE, AnjiErrorCode.PERSONAL_DICT_SAVE,
+                    AnjiErrorCode.ADAPTIVE_TOUCH_SAVE -> R.string.save_failed
+                    AnjiErrorCode.PREFERENCES_STORAGE, AnjiErrorCode.ADAPTIVE_TOUCH_STORAGE,
+                    AnjiErrorCode.ADAPTIVE_TOUCH_JSON, AnjiErrorCode.ADAPTIVE_TOUCH_SCHEMA,
+                    AnjiErrorCode.PERSONAL_DICT_STORAGE, AnjiErrorCode.BACKUP_RECOVERY -> R.string.storage_unavailable
                     else -> R.string.backup_restore_failed
                 }
                 Toast.makeText(this@SettingsActivity, getString(message, code.code), Toast.LENGTH_LONG).show()
-                return@launch
+                onFailure()
             }
-            done(result)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         preferences = AnjiPreferences(this)
         dictRepo = DictionaryRepository(this)
-        previewSoundEngine = KeySoundEngine(this).apply { warmUp() }
-        settings = runCatching { preferences.loadSettings() }.getOrDefault(KeyboardSettings())
-        applyThemeMode(settings.themeMode)
-        applyAppLanguage(settings.appLanguage)
+        previewSoundEngine = KeySoundEngine(this)
+        val recovering = preferences.needsRecovery
+        if (!recovering) {
+            settings = runCatching { preferences.loadSettings() }.getOrDefault(KeyboardSettings())
+            applyThemeMode(settings.themeMode)
+            applyAppLanguage(settings.appLanguage)
+        }
 
         super.onCreate(savedInstanceState)
+        if (recovering) {
+            setContentView(FrameLayout(this).apply {
+                addView(android.widget.ProgressBar(context), FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER))
+            })
+            storageAction(AnjiErrorCode.BACKUP_RECOVERY, onFailure = { finish() }) {
+                withContext(Dispatchers.IO) { preferences.prepareStorage() }
+                recreate()
+            }
+            return
+        }
+        localNetwork.refresh(settings.deepSeek)
         supportActionBar?.hide()
 
         palette = resolveUiPalette()
         applyWindowChrome()
 
-        personalDict = runCatching { preferences.loadPersonalDictionary() }.getOrDefault(PersonalDictionary())
+        backupTask(AnjiErrorCode.PERSONAL_DICT_STORAGE, { preferences.loadPersonalDictionary() }) {
+            personalDict = it
+            val dropped = preferences.consumeMigrationWarning()
+            if (dropped > 0) {
+                Toast.makeText(this, getString(R.string.history_migrated, dropped), Toast.LENGTH_LONG).show()
+            }
+            refreshPersonalList()
+        }
         savedInstanceState?.getStringArray(STATE_EXPORT)?.let { keys ->
             pendingExport = BackupSection.entries.filterTo(mutableSetOf()) { it.key in keys }
         }
@@ -234,7 +280,7 @@ class SettingsActivity : AppCompatActivity() {
             setBackgroundColor(palette.bg)
         }
         mainScroll = ScrollView(this).apply {
-            clipToPadding = false
+            clipToPadding = true
             setBackgroundColor(palette.bg)
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -273,6 +319,7 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        if (!::screenHost.isInitialized) return
         outState.putStringArray(STATE_EXPORT, pendingExport.map { it.key }.toTypedArray())
         outState.putString(STATE_SCREEN, currentScreen.name)
         outState.putBoolean(STATE_DS_EDITING, deepSeekEditingConnection)
@@ -280,7 +327,9 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        personalDict = runCatching { preferences.loadPersonalDictionary() }.getOrDefault(personalDict)
+        if (!::screenHost.isInitialized) return
+        settings = runCatching { preferences.loadSettings() }.getOrDefault(settings)
+        localNetwork.refresh(settings.deepSeek)
         subScreenBackCallback.isEnabled = currentScreen != SettingsScreen.MAIN
         val enabledNow = isKeyboardEnabled()
         if (lastKnownEnabled != null && lastKnownEnabled != enabledNow) {
@@ -289,6 +338,11 @@ class SettingsActivity : AppCompatActivity() {
         refreshPersonalList()
         refreshPresetsList()
         refreshWordReplacementsList()
+    }
+
+    override fun onPause() {
+        previewSoundEngine.cancelPreview()
+        super.onPause()
     }
 
     override fun onDestroy() {
@@ -326,15 +380,19 @@ class SettingsActivity : AppCompatActivity() {
     private fun openSubScreen(screen: SettingsScreen, animated: Boolean) {
         if (screen == SettingsScreen.MAIN) return
         subScreenOverlayScroll?.let { screenHost.removeView(it) }
+        searchJob?.cancel()
         personalListContainer = null
         personalSearchInput = null
         presetsListContainer = null
         wordReplacementsListContainer = null
+        personalPage = 0
+        presetPage = 0
+        rulePage = 0
         currentScreen = screen
         subScreenBackCallback.isEnabled = true
 
         val overlayScroll = ScrollView(this).apply {
-            clipToPadding = false
+            clipToPadding = true
             setBackgroundColor(palette.bg)
             setPadding(lastInsets.left, lastInsets.top, lastInsets.right, lastInsets.bottom)
             isClickable = true
@@ -384,6 +442,7 @@ class SettingsActivity : AppCompatActivity() {
         val overlay = subScreenOverlayScroll
         currentScreen = SettingsScreen.MAIN
         subScreenBackCallback.isEnabled = false
+        searchJob?.cancel()
         personalListContainer = null
         personalSearchInput = null
         presetsListContainer = null
@@ -481,12 +540,14 @@ class SettingsActivity : AppCompatActivity() {
                 row.setOnClickListener(openReleases)
                 badge.setOnClickListener(openReleases)
             }
-            UpdateCheckResult.UpToDate -> {
-                badge.badgeState = VersionBadgeState.UP_TO_DATE
-                badge.contentDescription = getString(R.string.cd_up_to_date)
-                row.isClickable = false
+            UpdateCheckResult.UpToDate, UpdateCheckResult.Unavailable -> {
+                val verified = res == UpdateCheckResult.UpToDate
+                badge.badgeState = if (verified) VersionBadgeState.UP_TO_DATE else VersionBadgeState.UNKNOWN
+                badge.contentDescription = getString(if (verified) R.string.cd_up_to_date else R.string.cd_not_checked)
                 row.setOnClickListener(null)
                 badge.setOnClickListener(null)
+                row.isClickable = false
+                badge.isClickable = false
             }
         }
     }
@@ -597,7 +658,7 @@ class SettingsActivity : AppCompatActivity() {
                 label = getString(R.string.label_vibration_strength),
                 initialPercent = settings.vibrationStrength.coerceIn(1, 100),
                 minPercent = 1,
-                onChanged = { pct -> updateSettings { it.copy(vibrationStrength = pct.coerceIn(1, 100)) } },
+                onChanged = { pct, reset -> saveFeedback(false, pct, reset) },
                 onReleasePreview = { pct -> triggerPreviewVibration(pct) },
             )
         )
@@ -612,12 +673,13 @@ class SettingsActivity : AppCompatActivity() {
                 label = getString(R.string.label_sound_volume),
                 initialPercent = settings.soundVolume,
                 minPercent = 0,
-                onChanged = { pct -> updateSettings { it.copy(soundVolume = pct) } },
+                onChanged = { pct, reset -> saveFeedback(true, pct, reset) },
                 onReleasePreview = { pct ->
                     previewSoundEngine.playKeypress(
                         volumePercent = pct,
                         action = KeyAction.CHARACTER,
                         keyXRatio = 0.5f,
+                        preview = true,
                     )
                 },
             )
@@ -628,7 +690,7 @@ class SettingsActivity : AppCompatActivity() {
         val visual = visualPercent.coerceIn(1, 100)
         // Visual 1..100% maps smoothly to physical 1..30%
         val physical = 1 + ((visual - 1) * 29) / 99
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        run {
             val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 (getSystemService(VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
             } else {
@@ -689,13 +751,10 @@ class SettingsActivity : AppCompatActivity() {
                 })
             },
             onConfirm = {
-                val empty = AdaptiveTouchProfile()
-                try {
-                    preferences.saveAdaptiveTouchProfile(empty)
-                    Toast.makeText(this@SettingsActivity, R.string.toast_touch_reset, Toast.LENGTH_SHORT).show()
-                } catch (e: AnjiException) {
-                    Toast.makeText(this@SettingsActivity, getString(R.string.toast_error_code, e.errorCode.code), Toast.LENGTH_LONG).show()
+                withContext(Dispatchers.IO) {
+                    preferences.saveAdaptiveTouchProfile(AdaptiveTouchProfile())
                 }
+                Toast.makeText(this, R.string.toast_touch_reset, Toast.LENGTH_SHORT).show()
             },
         )
     }
@@ -820,23 +879,28 @@ class SettingsActivity : AppCompatActivity() {
                 label = getString(R.string.btn_save_connection),
                 variant = PillButtonVariant.PRIMARY,
             ) {
-                updateSettings {
-                    it.copy(
-                        deepSeek = it.deepSeek.copy(
-                            serverUrl = urlInput.text?.toString()?.trim().orEmpty(),
-                            apiKey = keyInput.text?.toString()?.trim().orEmpty(),
-                            model = modelInput.text?.toString()?.trim().orEmpty(),
-                        )
-                    )
+                val url = urlInput.text.toString().trim()
+                val key = keyInput.text.toString().trim()
+                val model = modelInput.text.toString().trim()
+                storageAction {
+                    fieldsBox.setControlsEnabled(false)
+                    try {
+                        updateSettings {
+                            it.copy(deepSeek = it.deepSeek.copy(serverUrl = url, apiKey = key, model = model))
+                        }
+                    } finally {
+                        fieldsBox.setControlsEnabled(true)
+                    }
+                    currentFocus?.let { focused ->
+                        val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+                        imm?.hideSoftInputFromWindow(focused.windowToken, 0)
+                        focused.clearFocus()
+                    }
+                    deepSeekEditingConnection = false
+                    syncConnectionMode()
+                    localNetwork.refresh(settings.deepSeek)
+                    Toast.makeText(this@SettingsActivity, R.string.toast_saved, Toast.LENGTH_SHORT).show()
                 }
-                currentFocus?.let { focused ->
-                    val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
-                    imm?.hideSoftInputFromWindow(focused.windowToken, 0)
-                    focused.clearFocus()
-                }
-                deepSeekEditingConnection = false
-                syncConnectionMode()
-                Toast.makeText(this@SettingsActivity, R.string.toast_saved, Toast.LENGTH_SHORT).show()
             }.apply {
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -866,6 +930,7 @@ class SettingsActivity : AppCompatActivity() {
         syncConnectionMode()
         connSection.addView(fieldsBox)
         connSection.addView(editBtn)
+        connSection.addView(localNetwork.controls(palette))
         deepSeekConnectionContainer = connSection
 
         box.addView(makeSwitchRow(getString(R.string.label_deepseek_enable), settings.deepSeek.enabled) { checked ->
@@ -875,6 +940,7 @@ class SettingsActivity : AppCompatActivity() {
                 syncConnectionMode()
             }
             deepSeekConnectionContainer?.visibility = if (checked) View.VISIBLE else View.GONE
+            localNetwork.refresh(settings.deepSeek)
         })
         box.addView(connSection)
 
@@ -909,10 +975,24 @@ class SettingsActivity : AppCompatActivity() {
         box.addView(row)
     }
 
+    private fun sectionLabel(section: BackupSection) = when (section) {
+        BackupSection.REPLACEMENTS -> R.string.backup_replacements
+        BackupSection.DICTIONARY -> R.string.backup_dictionary
+        BackupSection.PLUGINS -> R.string.backup_plugins
+        BackupSection.APP -> R.string.backup_app
+        BackupSection.TOUCH -> R.string.backup_touch
+        BackupSection.EMOJI -> R.string.backup_emoji
+        BackupSection.HISTORY -> R.string.backup_history
+    }
+
     private fun showBackupDialog(backup: AnjiBackup? = null) {
         val available = backup?.sections ?: BackupSection.entries.toSet()
-        val selected = available.toMutableSet()
+        val selected = available.toMutableSet().apply {
+            if (size > 1) remove(BackupSection.HISTORY)
+        }
         val boxes = mutableMapOf<BackupSection, CheckBox>()
+        val skipped = backup?.skipped.orEmpty().joinToString(", ") { getString(sectionLabel(it)) }
+        val disabledRules = backup?.invalidRuleCount ?: settings.invalidRuleIds.size
         val warning = TextView(this).apply {
             setTextColor(palette.text)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
@@ -933,7 +1013,22 @@ class SettingsActivity : AppCompatActivity() {
             confirm.isEnabled = selected.isNotEmpty()
             confirm.alpha = if (confirm.isEnabled) 1f else 0.45f
             all.isChecked = selected.size == available.size
-            warning.visibility = if (backup != null || BackupSection.PLUGINS in selected) View.VISIBLE else View.GONE
+            val messages = buildList {
+                if (backup != null) add(getString(R.string.backup_replace_warning))
+                if (skipped.isNotEmpty()) add(getString(R.string.backup_excluded, skipped))
+                if (backup == null && BackupSection.PLUGINS in selected) add(getString(R.string.backup_key_warning))
+                if (BackupSection.REPLACEMENTS in selected && disabledRules > 0) {
+                    add(getString(R.string.rule_backup_warning, disabledRules))
+                }
+                if (BackupSection.HISTORY in selected) {
+                    add(getString(R.string.backup_history_warning))
+                    if (backup != null && backup.droppedPairs > 0) {
+                        add(getString(R.string.history_excluded, backup.droppedPairs))
+                    }
+                }
+            }
+            warning.text = messages.joinToString("\n")
+            warning.visibility = if (messages.isEmpty()) View.GONE else View.VISIBLE
         }
         confirm = showStyledDialog(
             titleText = getString(if (backup == null) R.string.backup_export_title else R.string.backup_import_title),
@@ -944,15 +1039,7 @@ class SettingsActivity : AppCompatActivity() {
                 body.addView(warning)
                 if (available.size > 1) body.addView(all)
                 for (section in available) {
-                    val label = when (section) {
-                        BackupSection.REPLACEMENTS -> R.string.backup_replacements
-                        BackupSection.DICTIONARY -> R.string.backup_dictionary
-                        BackupSection.PLUGINS -> R.string.backup_plugins
-                        BackupSection.APP -> R.string.backup_app
-                        BackupSection.TOUCH -> R.string.backup_touch
-                        BackupSection.EMOJI -> R.string.backup_emoji
-                    }
-                    val box = choice(label)
+                    val box = choice(sectionLabel(section)).apply { isChecked = section in selected }
                     box.setOnClickListener {
                         if (box.isChecked) selected.add(section) else selected.remove(section)
                         refresh()
@@ -979,19 +1066,25 @@ class SettingsActivity : AppCompatActivity() {
         refresh()
     }
 
-    private fun restoreBackup(backup: AnjiBackup, selected: Set<BackupSection>) {
-        backupTask(AnjiErrorCode.BACKUP_RESTORE, { preferences.restore(backup, selected) }) { restored ->
-            val previous = settings
-            settings = restored
-            if (BackupSection.PLUGINS in selected) deepSeekEditingConnection = !settings.deepSeek.hasConnectionDetails
-            Toast.makeText(this, R.string.toast_backup_imported, Toast.LENGTH_SHORT).show()
-            if (previous.appLanguage != settings.appLanguage) applyAppLanguage(settings.appLanguage)
-            if (previous.themeMode != settings.themeMode) applyThemeMode(settings.themeMode)
-            if (previous.dynamicColorEnabled != settings.dynamicColorEnabled || previous.themeMode != settings.themeMode) {
-                recreate()
-            } else {
-                renderMainPage()
+    private suspend fun restoreBackup(backup: AnjiBackup, selected: Set<BackupSection>) {
+        val previous = settings
+        edits.withLock {
+            settings = withContext(Dispatchers.IO) { preferences.restore(backup, selected) }
+            if (BackupSection.DICTIONARY in selected || BackupSection.HISTORY in selected) {
+                personalDict = withContext(Dispatchers.IO) { preferences.loadPersonalDictionary() }
             }
+        }
+        if (BackupSection.PLUGINS in selected) {
+            deepSeekEditingConnection = !settings.deepSeek.hasConnectionDetails
+            localNetwork.refresh(settings.deepSeek)
+        }
+        Toast.makeText(this, R.string.toast_backup_imported, Toast.LENGTH_SHORT).show()
+        if (previous.appLanguage != settings.appLanguage) applyAppLanguage(settings.appLanguage)
+        if (previous.themeMode != settings.themeMode) applyThemeMode(settings.themeMode)
+        if (previous.dynamicColorEnabled != settings.dynamicColorEnabled || previous.themeMode != settings.themeMode) {
+            recreate()
+        } else {
+            renderMainPage()
         }
     }
 
@@ -1110,7 +1203,9 @@ class SettingsActivity : AppCompatActivity() {
         })
 
         val versionPrefix = getString(R.string.label_about_version_prefix).trimEnd()
-        val versionStr = currentAppVersionName()
+        val versionStr = currentAppVersionName().let {
+            if (packageName.endsWith(".dev")) getString(R.string.dev_version, it) else it
+        }
         val versionSpan = SpannableStringBuilder("$versionPrefix ").apply {
             val start = length
             append(versionStr)
@@ -1144,18 +1239,8 @@ class SettingsActivity : AppCompatActivity() {
         val badge = AnjiVersionBadgeView(
             context = this,
             palette = palette,
-            initialState = if (updateCheckResult is UpdateCheckResult.UpdateAvailable) {
-                VersionBadgeState.UPDATE_AVAILABLE
-            } else {
-                VersionBadgeState.UP_TO_DATE
-            },
-        ).apply {
-            contentDescription = if (updateCheckResult is UpdateCheckResult.UpdateAvailable) {
-                getString(R.string.cd_update_available)
-            } else {
-                getString(R.string.cd_up_to_date)
-            }
-        }
+            initialState = VersionBadgeState.UNKNOWN,
+        )
         versionBadgeView = badge
         versionStatusRow = versionRow
         versionRow.addView(badge)
@@ -1223,6 +1308,7 @@ class SettingsActivity : AppCompatActivity() {
         val container = wordReplacementsListContainer ?: return
         container.removeAllViews()
         val rules = settings.wordReplacements
+        val disabled = settings.invalidRuleIds
         if (rules.isEmpty()) {
             container.addView(TextView(this).apply {
                 text = getString(R.string.label_replacements_empty)
@@ -1232,7 +1318,9 @@ class SettingsActivity : AppCompatActivity() {
             })
             return
         }
-        for (rule in rules) {
+        rulePage = rulePage.coerceIn(0, rules.lastIndex / PAGE_SIZE)
+        addPageControls(container, rulePage, rules.size) { rulePage = it; refreshWordReplacementsList() }
+        for (rule in rules.dropPage(rulePage)) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -1246,9 +1334,15 @@ class SettingsActivity : AppCompatActivity() {
             }
             textCol.addView(TextView(this).apply {
                 text = rule.trigger
+                maxLines = 2
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(palette.text)
+            })
+            if (rule.id in disabled) textCol.addView(TextView(this).apply {
+                text = getString(R.string.rule_disabled)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTextColor(palette.danger)
             })
             textCol.addView(TextView(this).apply {
                 text = rule.replacement
@@ -1340,6 +1434,15 @@ class SettingsActivity : AppCompatActivity() {
                 body.addView(triggerInput)
                 body.addView(targetInput)
             },
+            validate = {
+                val trigger = triggerInput.text.toString().trim()
+                if (!triggerInput.valid(true) || !targetInput.valid()) false
+                else if (settings.wordReplacements.any { it.id != existing?.id && it.trigger.equals(trigger, true) }) {
+                    triggerInput.error = getString(R.string.duplicate_trigger)
+                    triggerInput.requestFocus()
+                    false
+                } else true
+            },
             onConfirm = {
                 val trigger = triggerInput.text?.toString()?.trim().orEmpty()
                 val replacement = targetInput.text?.toString()?.trim().orEmpty()
@@ -1426,7 +1529,9 @@ class SettingsActivity : AppCompatActivity() {
             })
             return
         }
-        for (preset in presets) {
+        presetPage = presetPage.coerceIn(0, presets.lastIndex / PAGE_SIZE)
+        addPageControls(container, presetPage, presets.size) { presetPage = it; refreshPresetsList() }
+        for (preset in presets.dropPage(presetPage)) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -1523,6 +1628,7 @@ class SettingsActivity : AppCompatActivity() {
                 body.addView(nameInput)
                 body.addView(promptInput)
             },
+            validate = { nameInput.valid() && promptInput.valid() },
             onConfirm = {
                 val name = nameInput.text?.toString()?.trim().orEmpty()
                 val prompt = promptInput.text?.toString()?.trim().orEmpty()
@@ -1583,7 +1689,10 @@ class SettingsActivity : AppCompatActivity() {
                     ).apply { bottomMargin = dp(10) }
                     addTextChangedListener(object : TextWatcher {
                         override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-                        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = refreshPersonalList()
+                        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                            personalPage = 0
+                            refreshPersonalList()
+                        }
                         override fun afterTextChanged(s: Editable?) = Unit
                     })
                 }
@@ -1599,6 +1708,25 @@ class SettingsActivity : AppCompatActivity() {
                     }
                 )
 
+                box.addView(AnjiUiComponents.makePillButton(
+                    this, palette, getString(R.string.clear_history), PillButtonVariant.SECONDARY,
+                ) {
+                    showStyledDialog(
+                        getString(R.string.clear_history), getString(R.string.btn_delete), PillButtonVariant.DANGER,
+                        populateBody = { body ->
+                            body.addView(TextView(this).apply {
+                                text = getString(R.string.confirm_history)
+                                setTextColor(palette.text)
+                            })
+                        },
+                        onConfirm = {
+                            withContext(Dispatchers.IO) {
+                                preferences.editDictionary { it.clearHistory() }
+                            }
+                            Toast.makeText(this, R.string.history_cleared, Toast.LENGTH_SHORT).show()
+                        },
+                    )
+                })
                 personalListContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
                 box.addView(personalListContainer)
                 refreshPersonalList()
@@ -1606,13 +1734,48 @@ class SettingsActivity : AppCompatActivity() {
         )
     }
 
+    private fun <T> List<T>.dropPage(index: Int) =
+        subList(index * PAGE_SIZE, minOf(size, (index + 1) * PAGE_SIZE))
+
+    private fun addPageControls(container: LinearLayout, page: Int, total: Int, change: (Int) -> Unit) {
+        if (total <= PAGE_SIZE) return
+        val last = (total - 1) / PAGE_SIZE
+        container.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            fun arrow(symbol: String, delta: Int, label: Int) = AnjiUiComponents.makePillButton(
+                this@SettingsActivity, palette, symbol, PillButtonVariant.SECONDARY,
+            ) { change(page + delta) }.apply {
+                contentDescription = getString(label)
+                isEnabled = page + delta in 0..last
+                alpha = if (isEnabled) 1f else 0.4f
+                layoutParams = LinearLayout.LayoutParams(dp(54), dp(44))
+            }
+            addView(arrow("‹", -1, R.string.cd_back))
+            addView(TextView(context).apply {
+                text = getString(R.string.list_count, total, page + 1, last + 1)
+                gravity = Gravity.CENTER
+                setTextColor(palette.text)
+            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(arrow("›", 1, R.string.more_items))
+        })
+    }
+
     private fun refreshPersonalList() {
         val container = personalListContainer ?: return
-        container.removeAllViews()
-        val query = personalSearchInput?.text?.toString()?.trim().orEmpty().lowercase()
-        val words = personalDict.allWords().filter {
-            query.isEmpty() || it.word.lowercase().contains(query)
+        val query = personalSearchInput?.text?.toString()?.trim().orEmpty()
+        searchJob?.cancel()
+        searchJob = lifecycleScope.launch {
+            if (query.isNotEmpty()) delay(100)
+            val words = withContext(Dispatchers.Default) {
+                val all = personalDict.allWords()
+                if (query.isEmpty()) all else all.filter { it.word.contains(query, ignoreCase = true) }
+            }
+            if (container === personalListContainer) showPersonalPage(container, words)
         }
+    }
+
+    private fun showPersonalPage(container: LinearLayout, words: List<com.yrmuq.anji.core.personal.PersonalWordEntry>) {
+        container.removeAllViews()
         if (words.isEmpty()) {
             container.addView(TextView(this).apply {
                 text = getString(R.string.label_personal_empty)
@@ -1622,14 +1785,16 @@ class SettingsActivity : AppCompatActivity() {
             })
             return
         }
-        for (entry in words.take(60)) {
+        personalPage = personalPage.coerceIn(0, words.lastIndex / PAGE_SIZE)
+        addPageControls(container, personalPage, words.size) { personalPage = it; showPersonalPage(container, words) }
+        for (entry in words.dropPage(personalPage)) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(0, dp(5), 0, dp(5))
             }
             row.addView(TextView(this).apply {
-                text = "${entry.word}  [${entry.locale.uppercase()}]"
+                text = getString(R.string.entry_label, wordPreview(entry.word), entry.locale.uppercase())
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                 setTextColor(palette.text)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -1650,6 +1815,17 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
+    private suspend fun editWords(edit: (PersonalDictionary) -> Unit) {
+        personalDict = withContext(Dispatchers.IO) {
+            preferences.editDictionary(edit)
+            preferences.loadPersonalDictionary()
+        }
+        refreshPersonalList()
+    }
+
+    private fun wordPreview(word: String): String =
+        if (word.length <= 80) word else word.take(80).trimEnd { it.isHighSurrogate() } + "…"
+
     private fun confirmDeletePersonalWord(word: String, locale: String) {
         showStyledDialog(
             titleText = getString(R.string.btn_delete),
@@ -1657,15 +1833,13 @@ class SettingsActivity : AppCompatActivity() {
             positiveVariant = PillButtonVariant.DANGER,
             populateBody = { body ->
                 body.addView(TextView(this).apply {
-                    text = getString(R.string.dialog_delete_word_confirm, word)
+                    text = getString(R.string.dialog_delete_word_confirm, wordPreview(word))
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                     setTextColor(palette.muted)
                 })
             },
             onConfirm = {
-                personalDict.removeOrBlock(word, locale, suppressSystemSuggestion = false)
-                runCatching { preferences.savePersonalDictionary(personalDict) }
-                refreshPersonalList()
+                editWords { it.removeOrBlock(word, locale, suppressSystemSuggestion = false) }
             },
         )
     }
@@ -1700,20 +1874,18 @@ class SettingsActivity : AppCompatActivity() {
                 body.addView(wordInput)
                 body.addView(dropdown)
             },
+            validate = { wordInput.valid(true, PersonalDictionary.MAX_WORD_LENGTH) },
             onConfirm = {
                 val word = wordInput.text?.toString()?.trim().orEmpty()
                 val locale = locales.getOrElse(chosenIdx) { "ru" }
-                if (personalDict.addExplicit(word, locale)) {
-                    runCatching { preferences.savePersonalDictionary(personalDict) }
-                    refreshPersonalList()
-                }
+                editWords { check(it.addExplicit(word, locale)) }
             },
         )
     }
 
     // --- Styled Rows & Dialogs ---
 
-    private fun makeSwitchRow(label: String, initial: Boolean, onChange: (Boolean) -> Unit): View {
+    private fun makeSwitchRow(label: String, initial: Boolean, onChange: suspend (Boolean) -> Unit): View {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1724,9 +1896,20 @@ class SettingsActivity : AppCompatActivity() {
             )
         }
         // Only the pill switch itself is clickable so brushing row text while scrolling never toggles settings.
-        val sw = AnjiPillSwitch(this, palette, initial, onChange)
+        lateinit var sw: AnjiPillSwitch
+        sw = AnjiPillSwitch(this, palette, initial) { checked ->
+            sw.isEnabled = false
+            storageAction(onFailure = { sw.setChecked(!checked, animate = true) }) {
+                try {
+                    onChange(checked)
+                } finally {
+                    sw.isEnabled = true
+                }
+            }
+        }.apply { contentDescription = label }
         row.addView(TextView(this).apply {
             text = label
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
             setTextColor(palette.text)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -1741,7 +1924,7 @@ class SettingsActivity : AppCompatActivity() {
         label: String,
         options: List<String>,
         initialIndex: Int,
-        onSelected: (Int) -> Unit,
+        onSelected: suspend (Int) -> Unit,
     ): View {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1760,8 +1943,43 @@ class SettingsActivity : AppCompatActivity() {
                 marginEnd = dp(12)
             }
         })
-        row.addView(AnjiPillDropdown(this, palette, options, initialIndex, onSelected))
+        var savedIndex = initialIndex
+        lateinit var dropdown: AnjiPillDropdown
+        dropdown = AnjiPillDropdown(this, palette, options, initialIndex) { index ->
+            dropdown.isEnabled = false
+            storageAction(onFailure = { dropdown.showSelection(savedIndex) }) {
+                try {
+                    onSelected(index)
+                    savedIndex = index
+                } finally {
+                    dropdown.isEnabled = true
+                }
+            }
+        }
+        row.addView(dropdown)
         return row
+    }
+
+    private fun EditText.valid(token: Boolean = false, maxLength: Int = Int.MAX_VALUE): Boolean {
+        val value = text.toString().trim()
+        val message = when {
+            value.isEmpty() -> getString(R.string.required_field)
+            maxLength != Int.MAX_VALUE && (value.length > maxLength || value.lowercase().length > maxLength) ->
+                getString(R.string.word_limit, maxLength)
+            token && value.any(Char::isWhitespace) -> getString(R.string.single_token)
+            else -> return true
+        }
+        error = message
+        requestFocus()
+        return false
+    }
+
+    private fun ViewGroup.setControlsEnabled(enabled: Boolean) {
+        for (index in 0 until childCount) {
+            val child = getChildAt(index)
+            child.isEnabled = enabled
+            if (child is ViewGroup) child.setControlsEnabled(enabled)
+        }
     }
 
     private fun showStyledDialog(
@@ -1769,8 +1987,9 @@ class SettingsActivity : AppCompatActivity() {
         positiveLabel: String,
         positiveVariant: PillButtonVariant,
         populateBody: (LinearLayout) -> Unit,
-        onConfirm: () -> Unit,
-        scrollBody: Boolean = false,
+        onConfirm: suspend () -> Unit,
+        scrollBody: Boolean = true,
+        validate: () -> Boolean = { true },
     ): TextView {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1830,8 +2049,19 @@ class SettingsActivity : AppCompatActivity() {
             }
         )
         val confirm = AnjiUiComponents.makePillButton(this, palette, positiveLabel, positiveVariant) {
-            onConfirm()
-            dialog.dismiss()
+            if (validate()) storageAction {
+                dialog.setCancelable(false)
+                root.setControlsEnabled(false)
+                try {
+                    onConfirm()
+                    dialog.dismiss()
+                } finally {
+                    if (dialog.isShowing) {
+                        root.setControlsEnabled(true)
+                        dialog.setCancelable(true)
+                    }
+                }
+            }
         }
         buttons.addView(confirm)
         root.addView(buttons)
@@ -1859,9 +2089,19 @@ class SettingsActivity : AppCompatActivity() {
         AppCompatDelegate.setApplicationLocales(locales)
     }
 
-    private fun updateSettings(transform: (KeyboardSettings) -> KeyboardSettings) {
-        settings = transform(settings)
-        preferences.saveSettings(settings)
+    private fun saveFeedback(sound: Boolean, pct: Int, reset: (Int) -> Unit) {
+        storageAction(onFailure = { reset(if (sound) settings.soundVolume else settings.vibrationStrength) }) {
+            edits.withLock {
+                withContext(Dispatchers.IO) { preferences.saveFeedback(sound, pct) }
+                settings = if (sound) settings.copy(soundVolume = pct) else settings.copy(vibrationStrength = pct)
+            }
+        }
+    }
+
+    private suspend fun updateSettings(transform: (KeyboardSettings) -> KeyboardSettings) {
+        edits.withLock {
+            settings = withContext(Dispatchers.IO) { preferences.updateSettings(transform) }
+        }
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()

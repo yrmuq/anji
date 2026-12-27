@@ -103,8 +103,12 @@
 
     <string name="ime_undo_plugin">Вернуть</string>
     <string name="ime_word_saved">Сохранено: %1$s</string>
-    <string name="ime_word_removed">Удалено: %1$s</string>
-    <string name="ime_swipe_delete_count">Удалить: %1$d симв.</string>
+    <plurals name="ime_swipe_delete_count">
+        <item quantity="one">Удалить %1$d знак</item>
+        <item quantity="few">Удалить %1$d знака</item>
+        <item quantity="many">Удалить %1$d знаков</item>
+        <item quantity="other">Удалить %1$d знака</item>
+    </plurals>
     <string name="ime_plugin_no_text">Нет текста (%1$s)</string>
     <string name="ime_plugin_error">DeepSeek: ошибка (%1$s)</string>
     <string name="toast_error_code">Ошибка (%1$s)</string>
@@ -126,4 +130,49 @@
         <item>Символы</item>
         <item>Флаги</item>
     </string-array>
+    <string name="insert_result">Вставить ответ</string>
+    <string name="editor_read_failed">Не удалось проверить текст и выделение. Ничего не отправлено (%1$s)</string>
+    <string name="editor_changed">Замена недоступна. Проверь курсор и выделение (%1$s)</string>
+    <string name="incomplete_result">Ответ оборвался. Исходный текст сохранён (%1$s)</string>
+    <string name="backup_history">Выученные пары слов</string>
+    <string name="backup_history_warning">По парам слов можно узнать части сообщений. Не передавай этот файл другим.</string>
+    <string name="clear_history">Очистить выученные пары слов</string>
+    <string name="confirm_history">Забыть сочетания, которым научилась клавиатура? Сохранённые слова останутся.</string>
+    <string name="history_cleared">Пары слов удалены</string>
+    <string name="required_field">Заполни поле</string>
+    <string name="single_token">Введи одно слово или сокращение без пробелов</string>
+    <string name="duplicate_trigger">Такая замена уже есть</string>
+    <string name="cd_not_checked">Обновления не проверены</string>
+    <string name="cd_space">Пробел</string>
+    <string name="cd_enter">Ввод</string>
+    <string name="cd_shift">Регистр</string>
+    <string name="cd_backspace">Стереть</string>
+    <string name="cd_language">Сменить язык</string>
+    <string name="cd_symbols">Символы</string>
+    <string name="cd_letters">Буквы</string>
+    <string name="cd_emoji">Открыть эмодзи</string>
+    <string name="percent_value">%1$d%%</string>
+    <string name="list_count">Найдено %1$d · %2$d/%3$d</string>
+    <string name="more_items">Показать ещё</string>
+    <string name="entry_label">%1$s [%2$s]</string>
+    <string name="storage_unavailable">Данные не прочитаны. Исходные файлы сохранены (%1$s)</string>
+    <string name="save_failed">Не удалось сохранить изменения (%1$s)</string>
+    <string name="language_unavailable">Словарь не загрузился. Исправления приостановлены (%1$s)</string>
+    <string name="word_limit">Не больше %1$d символов</string>
+    <string name="dev_version">%1$s · сравнение со стабильной версией</string>
+    <string name="history_excluded">Пары слов, которые не войдут в историю (%1$d)</string>
+    <string name="history_migrated">Пары слов сверх лимита (%1$d) сохранены в отдельной копии на устройстве.</string>
+    <string name="backup_excluded">Не удалось прочитать разделы — %1$s. Остальные можно перенести.</string>
+    <string name="rule_disabled">Исправь сочетание, чтобы включить замену</string>
+    <string name="rule_backup_warning">Старые замены без рабочего сочетания (%1$d) сохранятся отключёнными.</string>
+    <string name="local_title">Доступ к локальной сети</string>
+    <string name="local_explanation">Чтобы подключиться к твоему серверу DeepSeek в локальной сети, Anji нужно разрешение. Публичные серверы работают и без него.</string>
+    <string name="local_allowed">Доступ к локальной сети разрешён</string>
+    <string name="local_unavailable">Локальные серверы недоступны. Разреши доступ к локальной сети здесь или в настройках Android. Публичные серверы по-прежнему работают.</string>
+    <string name="local_request">Разрешить доступ к локальной сети</string>
+    <string name="local_settings">Открыть настройки Android</string>
+    <string name="local_error">Для подключения к этому серверу разреши доступ к локальной сети в настройках Anji (%1$s)</string>
+    <string name="result_too_long">После замены текст превысит предел для отмены. Исходный текст сохранён (%1$s)</string>
+    <string name="result_unconfirmed">Редактор не подтвердил замену. Проверь текст (%1$s)</string>
+    <string name="dictionary_limit">Достигнут предел размера словаря (%1$s)</string>
 </resources>

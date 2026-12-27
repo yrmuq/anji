@@ -98,12 +98,33 @@ class SoundVariationPlanner(
     }
 }
 
+/** Only the current volume preview may play when its sample finishes loading. */
+internal class PendingSoundPreview {
+    private var waiting: Pair<Int, SoundPlayParams>? = null
+
+    fun request(sampleId: Int, params: SoundPlayParams) {
+        waiting = sampleId to params
+    }
+
+    fun take(sampleId: Int): SoundPlayParams? {
+        val (expected, params) = waiting ?: return null
+        if (sampleId != expected) return null
+        cancel()
+        return params
+    }
+
+    fun cancel() {
+        waiting = null
+    }
+}
+
 class KeySoundEngine(context: Context) {
     private val appContext = context.applicationContext
     private val planner = SoundVariationPlanner(sampleCount = AKKO_SAMPLE_PATHS.size)
     private val readySamples = Collections.newSetFromMap(ConcurrentHashMap<Int, Boolean>())
     private var soundPool: SoundPool? = null
     private var sampleIds: IntArray = IntArray(0)
+    private val pendingPreview = PendingSoundPreview()
 
     companion object {
         private val AKKO_SAMPLE_PATHS = (1..10).map { "sounds/akko_lavenders/keypress_default_$it.ogg" }
@@ -121,9 +142,11 @@ class KeySoundEngine(context: Context) {
             .setAudioAttributes(attrs)
             .build()
         pool.setOnLoadCompleteListener { loadedPool, sampleId, status ->
-            if (status == 0 && loadedPool === soundPool) {
-                readySamples.add(sampleId)
-            }
+            if (loadedPool !== soundPool) return@setOnLoadCompleteListener
+            val preview = pendingPreview.take(sampleId)
+            if (status != 0) return@setOnLoadCompleteListener
+            readySamples.add(sampleId)
+            if (preview != null) play(loadedPool, sampleId, preview)
         }
         soundPool = pool
         val loaded = IntArray(AKKO_SAMPLE_PATHS.size)
@@ -141,7 +164,9 @@ class KeySoundEngine(context: Context) {
         volumePercent: Int,
         action: KeyAction,
         keyXRatio: Float,
+        preview: Boolean = false,
     ) {
+        if (preview) cancelPreview()
         if (volumePercent <= 0) return
         if (soundPool == null) warmUp()
         val pool = soundPool ?: return
@@ -154,12 +179,23 @@ class KeySoundEngine(context: Context) {
 
         val sampleId = sampleIds.getOrNull(params.sampleIndex) ?: 0
         if (sampleId != 0 && sampleId in readySamples) {
-            pool.play(sampleId, params.leftVolume, params.rightVolume, 1, 0, params.playbackRate)
+            play(pool, sampleId, params)
+        } else if (preview && sampleId != 0) {
+            pendingPreview.request(sampleId, params)
         }
+    }
+
+    private fun play(pool: SoundPool, sampleId: Int, params: SoundPlayParams) {
+        pool.play(sampleId, params.leftVolume, params.rightVolume, 1, 0, params.playbackRate)
+    }
+
+    fun cancelPreview() {
+        pendingPreview.cancel()
     }
 
     @Synchronized
     fun release() {
+        cancelPreview()
         soundPool?.release()
         soundPool = null
         sampleIds = IntArray(0)

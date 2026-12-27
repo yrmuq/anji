@@ -366,6 +366,11 @@ class SpatialTypingEngineTest {
         assertEquals("", afterSpace.currentWordPrefix)
         assertEquals("привет", afterSpace.previousWord)
         assertNull(AdjacentWordExtractor.extract("привет. ") { RussianLanguagePack.isWordChar(it) }.previousWord)
+        assertNull(AdjacentWordExtractor.extract("это… ", RussianLanguagePack::isWordChar).previousWord)
+        for (text in listOf("@privatealias ", "hello@example.com ", "user_name ", "https://site.test/path next")) {
+            assertNull(AdjacentWordExtractor.extract(text, EnglishLanguagePack::isWordChar).previousWord)
+        }
+        assertEquals("word", AdjacentWordExtractor.extract("word, ", EnglishLanguagePack::isWordChar).previousWord)
     }
 
     @Test
@@ -707,5 +712,91 @@ class SpatialTypingEngineTest {
             mode = AutocorrectMode.ABYSS,
         )
         assertEquals("don't", enRes.autocorrectWord)
+    }
+
+    @Test
+    fun autocorrectionWithoutSuggestionBarKeepsProtectedWordsAndFixesCommonMisses() {
+        val ru = AospBinaryDict.fromFile(assetFile("main_ru.dict"), "ru")
+        val en = AospBinaryDict.fromFile(assetFile("main_en.dict"), "en")
+        fun correct(word: String, english: Boolean = false): String? {
+            val geometry = if (english) enGeometry() else ruGeometry()
+            val result = decoder.decode(word.map { tapFor(geometry, it) }, word,
+                if (english) "en" else "ru", geometry, AdaptiveTouchProfile(), if (english) en else ru,
+                PersonalDictionary(), null, suggestions = false)
+            assertTrue(result.suggestions.isEmpty())
+            return result.autocorrectWord
+        }
+        assertEquals("Привет", correct("Превет"))
+        assertEquals("перезапустилась", correct("пеоезапусьилась"))
+        assertEquals("единственное", correct("едиснтвенное"))
+        assertEquals("Нам", correct("Рам"))
+        assertEquals("Нужно", correct("Нудно"))
+        assertNull(correct("ФСБ"))
+        assertNull(correct("я".repeat(4096)))
+        for (word in listOf("Anji", "APK", "café", "niño", "façade")) assertNull(correct(word, true))
+    }
+
+    @Test
+    fun undoRequiresOriginalPositionAndHandlesPunctuationPlusSpace() {
+        val state = LastAutoCorrection("жапускай", "запускай", ". ", "ru", 10)
+        assertEquals(BackspaceUndoAction.None, AutocorrectUndoTracker.resolveBackspace(state, "перезапускай. ", 14))
+        val one = AutocorrectUndoTracker.resolveBackspace(state, "запускай. ", 10) as BackspaceUndoAction.DeleteSeparatorOnly
+        val two = AutocorrectUndoTracker.resolveBackspace(one.updatedState, "запускай.", 9) as BackspaceUndoAction.DeleteSeparatorOnly
+        assertTrue(AutocorrectUndoTracker.resolveBackspace(two.updatedState, "запускай", 8) is BackspaceUndoAction.RevertWord)
+        val question = state.copy(trailingSeparator = "?", cursorEnd = 9)
+        assertEquals("?! ", question.appendSeparator("!", 10)?.appendSeparator(" ", 11)?.trailingSeparator)
+        assertNull(question.appendSeparator(" ", 25))
+    }
+
+    @Test
+    fun addressFragmentsDiacriticsAndScreenRotation() {
+        for (prefix in listOf("user@", "https://", "example.", "visit host.ru/", "v2", "#")) {
+            assertTrue(TokenGuard.isAddress(prefix))
+        }
+        assertTrue(!TokenGuard.isAddress("Привет. "))
+        for (ch in "@#_/:3") assertTrue(TokenGuard.startsAddress(ch))
+        assertTrue(!TokenGuard.startsAddress('!'))
+        assertTrue(TokenGuard.isAddressAtCursor("helo", "@example.test"))
+        assertTrue(TokenGuard.isAddressAtCursor("ru", ".example"))
+        assertTrue(!TokenGuard.isAddressAtCursor("phrase", ". next"))
+        assertNull(SaveWordBanner.wordAtCursor("helo", ".test", EnglishLanguagePack, SaveWordTrigger.CURSOR))
+        for (word in listOf("@privatealias", "helo@example.com", "ru.example", "a".repeat(49))) {
+            assertNull(SaveWordBanner.wordAtCursor("$word ", "", EnglishLanguagePack, SaveWordTrigger.SPACE))
+        }
+        for (word in listOf("niño", "café", "façade")) {
+            assertEquals(word, SaveWordBanner.wordAtCursor(word, "", EnglishLanguagePack, SaveWordTrigger.SPACE))
+        }
+        assertTrue(LayoutBuilder.gridHeight(2400, 1080) <= 540)
+        assertEquals((1080 * LayoutBuilder.GRID_HEIGHT_RATIO).toInt(), LayoutBuilder.gridHeight(1080, 2400))
+    }
+
+    @Test
+    fun reconstructedLettersNeverTrainTouchOffsets() {
+        val geometry = ruGeometry()
+        val profile = AdaptiveTouchProfile()
+        val taps = "да".map { tapFor(geometry, it, dxRatio = 0.4f).copy(synthetic = true) }
+        profile.learnFromCommittedWord("ru", "да", taps, geometry)
+        val tap = taps.first()
+        assertEquals(tap.x to tap.y, profile.adjustTouch("ru", tap.x, tap.y, geometry, 'д'))
+        profile.learnFromCommittedWord("ru", "да", taps.map { it.copy(synthetic = false) }, geometry)
+        val before = profile.exportJson()
+        profile.learnFromCommittedWord("ru", "да", "да".map { tapFor(geometry, it).copy(synthetic = true) }, geometry)
+        assertEquals(before, profile.exportJson())
+    }
+
+    @Test
+    fun incompleteProfileCannotClearCurrentAdaptation() {
+        val geometry = ruGeometry()
+        val profile = AdaptiveTouchProfile()
+        profile.learnFromCommittedWord("ru", "да", "да".map { tapFor(geometry, it, dxRatio = 0.3f) }, geometry)
+        val before = profile.exportJson()
+        for (bad in listOf(
+            """{"schemaVersion":1}""",
+            """{"schemaVersion":1,"locales":{"ru":{"keys":{"а":{}}}}}""",
+            """{"schemaVersion":1,"locales":{"ru":{"keys":{},"global":{"n":1,"dx":0,"dy":1}}}}""",
+        )) {
+            assertTrue(runCatching { profile.importJson(bad) }.isFailure)
+            assertEquals(before, profile.exportJson())
+        }
     }
 }

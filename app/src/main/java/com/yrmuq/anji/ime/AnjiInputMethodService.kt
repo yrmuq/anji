@@ -18,10 +18,16 @@ import android.text.InputType
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
+import android.view.inputmethod.InputMethodSubtype
+import com.yrmuq.anji.core.typing.TokenGuard
+import kotlinx.coroutines.NonCancellable
+import com.yrmuq.anji.core.plugin.PluginDocument
+import kotlinx.coroutines.CancellationException
 import android.view.inputmethod.ExtractedTextRequest
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -35,6 +41,7 @@ import com.yrmuq.anji.core.emoji.EmojiDeletion
 import com.yrmuq.anji.core.errors.AnjiErrorCode
 import com.yrmuq.anji.core.errors.AnjiException
 import com.yrmuq.anji.core.layout.KeyAction
+import com.yrmuq.anji.core.layout.KeyBounds
 import com.yrmuq.anji.core.layout.KeySpec
 import com.yrmuq.anji.core.layout.LanguagePack
 import com.yrmuq.anji.core.layout.LanguageRegistry
@@ -51,6 +58,7 @@ import com.yrmuq.anji.core.typing.AutoCapsResolver
 import com.yrmuq.anji.core.typing.AutocorrectMode
 import com.yrmuq.anji.core.typing.AutocorrectUndoTracker
 import com.yrmuq.anji.core.typing.BackspaceUndoAction
+import com.yrmuq.anji.core.typing.EditorWindow
 import com.yrmuq.anji.core.typing.LastAutoCorrection
 import com.yrmuq.anji.core.typing.SaveWordBanner
 import com.yrmuq.anji.core.typing.SaveWordCursor
@@ -64,6 +72,9 @@ import com.yrmuq.anji.data.AppThemeMode
 import com.yrmuq.anji.data.DictionaryRepository
 import com.yrmuq.anji.data.KeyboardSettings
 import com.yrmuq.anji.ui.SettingsActivity
+import com.yrmuq.anji.ui.LocalNetworkAccess
+import com.yrmuq.anji.core.plugin.ServerNetwork
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -84,8 +95,18 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     private lateinit var dictionaryRepo: DictionaryRepository
     private val languageRegistry = LanguageRegistry()
     private val decoder = SpatialBeamDecoder()
-    private lateinit var personalDictionary: PersonalDictionary
-    private lateinit var touchProfile: AdaptiveTouchProfile
+    private var personalDictionary = PersonalDictionary()
+    private var touchProfile = AdaptiveTouchProfile()
+    private var dictionaryReady = false
+    private var touchReady = false
+    private var loading: Job? = null
+    private var storageReady = false
+    private var subtypeChecked = false
+    private var privateEditor = true
+    private var literalField = false
+    private var protectedToken = false
+    private var saving = false
+    private var swipeCounter: TextView? = null
     private lateinit var deepSeekPlugin: DeepSeekPlugin
     private lateinit var soundEngine: KeySoundEngine
 
@@ -99,6 +120,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     private val currentTouches = ArrayList<TouchSample>()
     private val composingText = StringBuilder()
     private var previousWord: String? = null
+    private var lastTypedWord: String? = null
     private var lastAutoCorrection: LastAutoCorrection? = null
     private var lastPluginReplacement: LastPluginReplacement? = null
     private var offerSaveWord: String? = null
@@ -109,9 +131,13 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     private var lastRenderedBannerKey: String? = null
     private var learningStateDirty = false
     private var lastPersistMs = 0L
-    private var swipeBaseCursor: Int = -1
+    private var swipeOrigin: EditorWindow? = null
+    private var swipeConnection: InputConnection? = null
+    private var swipeUnits = 0
     private var swipeOffsets = intArrayOf(0)
     private var emojiPanel: EmojiPanel? = null
+    private var inputSession = 0L
+    private var pendingResult: String? = null
     private var isPluginBusy = false
     private var isToolbarExpanded = false
     private var ignoreSelectionResetUntilMs = 0L
@@ -140,49 +166,107 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     private lateinit var bottomGestureSpacer: View
     private var lastBottomInsetPx: Int = 0
 
-    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
-        reloadSettings()
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == AnjiPreferences.LEARNING_RELOAD) {
+            reloadSettings()
+            loadLearningState()
+            return@OnSharedPreferenceChangeListener
+        }
+        if (key == "active_locale" && preferences.activeLocale() == activePack.code) return@OnSharedPreferenceChangeListener
+        if (!preferences.updateFeedback(key, settings) { settings = it }) reloadSettings()
+    }
+
+    private fun loadDictionary(locale: String) {
+        if (dictionaryRepo.cached(locale) != null) return
+        scope.launch {
+            val loaded = withContext(Dispatchers.IO) { dictionaryRepo.getDictionary(locale) }
+            if (loaded == null) storageError(AnjiErrorCode.DICTIONARY_LOAD)
+            else if (bannerActive && activePack.code == locale && pendingBannerRunnable == null) {
+                refreshSaveBanner(bannerTrigger)
+            }
+        }
+    }
+
+    private fun storageError(code: AnjiErrorCode) {
+        val message = when (code) {
+            AnjiErrorCode.DICTIONARY_LOAD -> R.string.language_unavailable
+            AnjiErrorCode.PERSONAL_DICT_SAVE, AnjiErrorCode.ADAPTIVE_TOUCH_SAVE -> R.string.save_failed
+            else -> R.string.storage_unavailable
+        }
+        Toast.makeText(applicationContext, getString(message, code.code), Toast.LENGTH_LONG).show()
+    }
+
+    private fun loadLearningState() {
+        loading?.cancel()
+        loading = scope.launch {
+            try {
+                withContext(Dispatchers.IO) { preferences.prepareStorage() }
+                if (!storageReady) {
+                    storageReady = true
+                    reloadSettings()
+                    if (isInputViewShown) checkInitialSubtype()
+                    loadDictionary(activePack.code)
+                }
+            } catch (e: AnjiException) {
+                storageError(e.errorCode)
+                return@launch
+            }
+            try {
+                personalDictionary = withContext(Dispatchers.IO) { preferences.loadPersonalDictionary() }
+                dictionaryReady = true
+                if (bannerActive && pendingBannerRunnable == null) refreshSaveBanner(bannerTrigger)
+            } catch (e: AnjiException) {
+                dictionaryReady = false
+                storageError(e.errorCode)
+            }
+            try {
+                touchProfile = withContext(Dispatchers.IO) { preferences.loadAdaptiveTouchProfile() }
+                touchReady = true
+            } catch (e: AnjiException) {
+                touchReady = false
+                storageError(e.errorCode)
+            }
+        }
     }
 
     override fun onCreate() {
         super.onCreate()
         preferences = AnjiPreferences(this)
         dictionaryRepo = DictionaryRepository(this)
-        settings = runCatching { preferences.loadSettings() }.getOrDefault(KeyboardSettings())
-        personalDictionary = runCatching { preferences.loadPersonalDictionary() }.getOrDefault(PersonalDictionary())
-        touchProfile = runCatching { preferences.loadAdaptiveTouchProfile() }.getOrDefault(AdaptiveTouchProfile())
+        storageReady = !preferences.needsRecovery
+        if (storageReady) settings = runCatching { preferences.loadSettings() }.getOrDefault(KeyboardSettings())
         deepSeekPlugin = DeepSeekPlugin(configProvider = { settings.deepSeek })
         soundEngine = KeySoundEngine(this)
         if (settings.soundEnabled) soundEngine.warmUp()
         activePack = languageRegistry.get(settings.activeLocale)
         preferences.registerListener(prefListener)
 
-        // Preload RU and EN dictionaries off main thread so typing is instant.
-        scope.launch(Dispatchers.IO) {
-            dictionaryRepo.getDictionary(activePack.code)
-            val other = languageRegistry.nextAfter(activePack.code)
-            dictionaryRepo.getDictionary(other.code)
-        }
+        loadLearningState()
+        loadDictionary(activePack.code)
     }
 
     override fun onDestroy() {
-        cancelPendingBannerTimer()
+        cancelTyping()
         preferences.unregisterListener(prefListener)
         soundEngine.release()
-        persistLearningState()
+        persistLearningStateAsync()
         scope.cancel()
         super.onDestroy()
     }
 
     override fun onCreateInputView(): View {
+        cancelTyping()
+        lastRenderedBannerKey = null
         closeEmojiPanel()
         val screenW = resources.displayMetrics.widthPixels.coerceAtLeast(320)
         val outerMarginPx = (screenW * LayoutBuilder.OUTER_MARGIN_X_RATIO).toInt()
         val keyGapPx = (screenW * LayoutBuilder.KEY_GAP_X_RATIO).toInt()
-        val topBarHeightPx = (screenW * LayoutBuilder.TOP_BAR_HEIGHT_RATIO).toInt()
-        val topChipSizePx = (screenW * LayoutBuilder.TOP_CHIP_SIZE_RATIO).toInt()
-        val topPadPx = (screenW * (12f / 1080f)).toInt()
-        val topBottomPadPx = (screenW * (25f / 1080f)).toInt()
+        swipeCounter = null
+        val topWidth = minOf(screenW, (resources.configuration.screenHeightDp * resources.displayMetrics.density * 1.15f).toInt())
+        val topBarHeightPx = (topWidth * LayoutBuilder.TOP_BAR_HEIGHT_RATIO).toInt()
+        val topChipSizePx = (topWidth * LayoutBuilder.TOP_CHIP_SIZE_RATIO).toInt()
+        val topPadPx = (topWidth * (12f / 1080f)).toInt()
+        val topBottomPadPx = (topWidth * (25f / 1080f)).toInt()
 
         // Align top-bar buttons to the 11-column Russian letter grid (1 + 2 + 2 + 2 + 2 + 2 = 11 keys).
         val usableWidthPx = (screenW - outerMarginPx * 2).coerceAtLeast(1)
@@ -348,7 +432,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     private fun computeBottomSpacerHeightPx(systemBottomInsetPx: Int): Int {
         val screenW = resources.displayMetrics.widthPixels.coerceAtLeast(320)
         // Reference screenshot clearance above system nav icons (~0.028 * W) + actual system nav inset
-        val liftAboveNavPx = (screenW * 0.028f).toInt()
+        val liftAboveNavPx = (minOf(screenW, resources.displayMetrics.heightPixels) * 0.028f).toInt()
         return if (systemBottomInsetPx > 0) {
             systemBottomInsetPx + liftAboveNavPx
         } else {
@@ -374,20 +458,63 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         startActivity(intent)
     }
 
+    private fun forgetTypingContext() {
+        previousWord = null
+        lastTypedWord = null
+    }
+
+    private fun cancelTyping() {
+        if (::keyboardView.isInitialized) keyboardView.cancelActiveTouch()
+        selectingForSwipe = false
+        swipeOrigin = null
+        swipeConnection = null
+        swipeUnits = 0
+        swipeOffsets = intArrayOf(0)
+        bannerActive = false
+        cancelPendingBannerTimer()
+        lastAutoCorrection = null
+        lastKeyTapMs = 0L
+        ignoreSelectionResetUntilMs = 0L
+        resetComposingState(clearPreviousWord = true)
+    }
+
+    private fun endPluginSession() {
+        inputSession++
+        pluginJob?.cancel()
+        if (isPluginBusy && ::deepSeekPlugin.isInitialized) deepSeekPlugin.cancelRequests()
+        pluginJob = null
+        isPluginBusy = false
+        pendingResult = null
+        lastPluginReplacement = null
+    }
+
+    override fun onStartInput(info: EditorInfo?, restarting: Boolean) {
+        cancelTyping()
+        endPluginSession()
+        super.onStartInput(info, restarting)
+    }
+
+    override fun onFinishInput() {
+        cancelTyping()
+        endPluginSession()
+        super.onFinishInput()
+    }
+
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
-        bannerActive = false
+        cancelTyping()
+        endPluginSession()
         closeEmojiPanel()
         reloadSettings()
+        checkInitialSubtype()
         isSensitiveField = isSensitiveEditor(info)
-        bannerActive = info != null && !isSensitiveField && !isNumericEditor(info)
+        privateEditor = info == null || isSensitiveField ||
+            (info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
+        literalField = preferLiteralInput(info)
+        loadDictionary(activePack.code)
+        bannerActive = info != null && !isSensitiveField && !literalField && !isNumericEditor(info)
         bannerCursor.reset(if (info == null) -1 else minOf(info.initialSelStart, info.initialSelEnd))
-        selectingForSwipe = false
-        resetComposingState(clearPreviousWord = true)
-        lastAutoCorrection = null
-        lastPluginReplacement = null
         isToolbarExpanded = false
-        cancelPendingBannerTimer()
         hidePresetMenu()
 
         activeLayer = if (isNumericEditor(info)) KeyboardLayer.SYMBOLS else KeyboardLayer.LETTERS
@@ -403,12 +530,11 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
-        bannerActive = false
+        cancelTyping()
+        endPluginSession()
         closeEmojiPanel()
         super.onFinishInputView(finishingInput)
-        cancelPendingBannerTimer()
-        resetComposingState(clearPreviousWord = false)
-        persistLearningState()
+        persistLearningStateAsync()
     }
 
     override fun onUpdateSelection(
@@ -426,6 +552,10 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         val keyboardMove = !selectionCreated && moved && bannerCursor.isKeyboardMove(newSelStart)
         val firstComposingUpdate = oldSelStart < 0 && composingText.isNotEmpty() && newSelStart == candidatesEnd
         val cursorMoved = moved && !selectionCreated && !keyboardMove && !firstComposingUpdate
+        if (cursorMoved || selectionCreated) {
+            lastAutoCorrection = null
+            forgetTypingContext()
+        }
         val cursorLeftComposing = candidatesStart >= 0 && newSelStart !in candidatesStart..candidatesEnd
         val withinInternalWindow = SystemClock.uptimeMillis() < ignoreSelectionResetUntilMs
 
@@ -454,6 +584,59 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         }
         if (selectionCreated || cursorMoved || (!withinInternalWindow && composingText.isEmpty())) {
             syncAutoShift(currentInputConnection)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun InputMethodSubtype.language() = languageTag.ifEmpty { locale }.take(2)
+
+    private fun checkInitialSubtype() {
+        if (subtypeChecked || !storageReady) return
+        val manager = getSystemService(InputMethodManager::class.java) ?: return
+        val subtype = manager.currentInputMethodSubtype ?: return
+        val ime = manager.enabledInputMethodList.firstOrNull { it.packageName == packageName } ?: return
+        if ((0 until ime.subtypeCount).none { ime.getSubtypeAt(it) == subtype }) return
+        subtypeChecked = true
+        useLanguage(subtype.language())
+    }
+
+    @Suppress("DEPRECATION")
+    private fun syncSystemLanguage(language: String) {
+        val manager = getSystemService(InputMethodManager::class.java) ?: return
+        val ime = manager.enabledInputMethodList.firstOrNull { it.packageName == packageName } ?: return
+        val subtype = (0 until ime.subtypeCount).map { ime.getSubtypeAt(it) }
+            .firstOrNull { it.language() == language } ?: return
+        // Some keyboards are allowed to switch only between explicitly enabled subtypes.
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                switchInputMethod(ime.id, subtype)
+            } else {
+                val token = window?.window?.attributes?.token ?: return
+                manager.setInputMethodAndSubtype(token, ime.id, subtype)
+            }
+        }
+    }
+
+    override fun onCurrentInputMethodSubtypeChanged(newSubtype: InputMethodSubtype?) {
+        super.onCurrentInputMethodSubtypeChanged(newSubtype)
+        if (!::preferences.isInitialized || newSubtype == null || !storageReady) return
+        subtypeChecked = true
+        useLanguage(newSubtype.language())
+    }
+
+    private fun useLanguage(language: String) {
+        if (language !in listOf("ru", "en") || language == activePack.code) return
+        currentInputConnection?.let(::commitComposingAsIs)
+        activePack = languageRegistry.get(language)
+        if (storageReady) preferences.setActiveLocale(language)
+        activeLayer = KeyboardLayer.LETTERS
+        forgetTypingContext()
+        lastAutoCorrection = null
+        loadDictionary(language)
+        if (::keyboardView.isInitialized) {
+            closeEmojiPanel()
+            applyThemeAndLayout()
+            hideSaveBanner()
         }
     }
 
@@ -500,7 +683,14 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     }
 
     private fun reloadSettings() {
+        if (!storageReady) return
         settings = runCatching { preferences.loadSettings() }.getOrDefault(settings)
+        if (activePack.code != settings.activeLocale) {
+            currentInputConnection?.let(::commitComposingAsIs)
+            forgetTypingContext()
+            lastAutoCorrection = null
+            loadDictionary(settings.activeLocale)
+        }
         activePack = languageRegistry.get(settings.activeLocale)
         if (settings.soundEnabled && ::soundEngine.isInitialized) {
             soundEngine.warmUp()
@@ -585,13 +775,15 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     private fun handlePasteAction() {
         val ic = currentInputConnection ?: return
         val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        lastPluginReplacement = null
         val clip = cm.primaryClip ?: return
         if (clip.itemCount <= 0) return
         val text = clip.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
         if (text.isEmpty()) return
         commitComposingAsIs(ic)
+        forgetTypingContext()
         markInternalEditWindow()
-        ic.commitText(text, 1)
+        if (!ic.commitText(text, 1)) return
         bannerCursor.expectEdit(text.length)
         lastAutoCorrection = null
         syncAutoShift(ic)
@@ -634,8 +826,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         commitComposingAsIs(ic)
         lastAutoCorrection = null
         lastPluginReplacement = null
-        val privateField = isSensitiveField ||
-            ((currentInputEditorInfo?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
+        val privateField = privateEditor
         val configuration = Configuration(resources.configuration)
         when (settings.appLanguage) {
             AppLanguageMode.RU -> configuration.setLocale(java.util.Locale.forLanguageTag("ru"))
@@ -660,7 +851,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         bannerCursor.expectEdit(symbol.length)
         lastPluginReplacement = null
         lastAutoCorrection = null
-        previousWord = null
+        forgetTypingContext()
         syncAutoShift(ic)
         return true
     }
@@ -683,6 +874,14 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     }
 
     override fun onKeyTap(spec: KeySpec, touchX: Float, touchY: Float, geometry: LayoutGeometry) {
+        handleKeyTap(spec, touchX, touchY, synthetic = false)
+    }
+
+    override fun onVirtualKeyTap(key: KeyBounds, geometry: LayoutGeometry) {
+        handleKeyTap(key.spec, key.centerX, key.centerY, synthetic = true)
+    }
+
+    private fun handleKeyTap(spec: KeySpec, touchX: Float, touchY: Float, synthetic: Boolean) {
         val ic = currentInputConnection ?: return
         collapseToolbar()
         hidePresetMenu()
@@ -703,22 +902,14 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                 applyThemeAndLayout()
             }
             KeyAction.LANGUAGE_SWITCH -> {
-                commitComposingAsIs(ic)
-                activePack = languageRegistry.nextAfter(activePack.code)
-                preferences.setActiveLocale(activePack.code)
-                activeLayer = KeyboardLayer.LETTERS
-                previousWord = null
-                lastAutoCorrection = null
-                applyThemeAndLayout()
-                hideSaveBanner()
-                scope.launch(Dispatchers.IO) {
-                    dictionaryRepo.getDictionary(activePack.code)
-                }
+                subtypeChecked = true
+                useLanguage(languageRegistry.nextAfter(activePack.code).code)
+                syncSystemLanguage(activePack.code)
             }
             KeyAction.BACKSPACE -> handleBackspaceTap(ic)
             KeyAction.SPACE -> handleSpaceTap(ic)
             KeyAction.ENTER -> handleEnterTap(ic)
-            KeyAction.CHARACTER -> handleCharacterTap(ic, spec.output, touchX, touchY)
+            KeyAction.CHARACTER -> handleCharacterTap(ic, spec.output, touchX, touchY, synthetic = synthetic)
         }
     }
 
@@ -729,10 +920,9 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             val bounds = keyboardView.geometry.keyForChar(output[0])
             val cx = bounds?.centerX ?: 0f
             val cy = bounds?.centerY ?: 0f
-            handleCharacterTap(ic, output, cx, cy, preserveCase = true)
+            handleCharacterTap(ic, output, cx, cy, preserveCase = true, synthetic = true)
         } else {
-            commitWithAutocorrectIfNeeded(ic, trailingSeparator = output)
-            refreshSaveBanner(SaveWordTrigger.TYPING)
+            handleCharacterTap(ic, output, 0f, 0f, preserveCase = true, synthetic = true)
         }
     }
 
@@ -745,13 +935,14 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                 val len = composingText.length
                 val hadSpan = editorHasComposingSpan
                 resetComposingState(clearPreviousWord = false)
-                bannerCursor.expectEdit(-len)
-                if (hadSpan) {
-                    ic.setComposingText("", 1)
+                val deleted = if (hadSpan) {
+                    val removed = ic.setComposingText("", 1)
                     ic.finishComposingText()
+                    removed
                 } else {
                     ic.deleteSurroundingText(len, 0)
                 }
+                if (deleted) bannerCursor.expectEdit(-len)
                 syncAutoShift(ic)
                 refreshSaveBanner(SaveWordTrigger.DELETION)
             } else {
@@ -767,8 +958,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             while (idx > limit && before[idx - 1].isWhitespace()) idx--
             while (idx > limit && !before[idx - 1].isWhitespace()) idx--
             val toDelete = EmojiDeletion.offsets(before).first { it >= before.length - idx }
-            bannerCursor.expectEdit(-toDelete)
-            ic.deleteSurroundingText(toDelete, 0)
+            if (ic.deleteSurroundingText(toDelete, 0)) bannerCursor.expectEdit(-toDelete)
         } else {
             handleBackspaceTap(ic)
             return
@@ -777,53 +967,93 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         refreshSaveBanner(SaveWordTrigger.DELETION)
     }
 
+    private fun readWindow(ic: InputConnection, left: Int, right: Int = 1): EditorWindow? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ic.getSurroundingText(left, right, 0)?.let { nearby ->
+                if (nearby.offset >= 0) return EditorWindow.read(
+                    nearby.text, nearby.offset, nearby.selectionStart, nearby.selectionEnd, left, right,
+                )
+            }
+        }
+        val state = ic.getExtractedText(ExtractedTextRequest().apply { hintMaxChars = left + right + 1 }, 0)
+            ?: return null
+        if (state.partialStartOffset >= 0) return null
+        return EditorWindow.read(state.text, state.startOffset, state.selectionStart, state.selectionEnd, left, right)
+    }
+
     override fun onBackspaceSwipeAvailableChars(): Int {
         val ic = currentInputConnection ?: return 0
-        commitComposingAsIs(ic)
+        val origin = readWindow(ic, 512) ?: return 0
+        if (origin.selection.isNotEmpty() || origin.before.isEmpty()) return 0
+        collapseToolbar()
+        hidePresetMenu()
         cancelPendingBannerTimer()
-        val extracted = ic.getExtractedText(ExtractedTextRequest(), 0)
-        swipeBaseCursor = extracted?.takeIf { it.selectionStart >= 0 }?.let { it.startOffset + it.selectionStart } ?: -1
-        val before = ic.getTextBeforeCursor(512, 0)?.toString().orEmpty()
-        swipeOffsets = EmojiDeletion.offsets(before)
+        selectingForSwipe = true
+        swipeConnection = ic
+        swipeOrigin = origin
+        swipeUnits = 0
+        swipeOffsets = EmojiDeletion.offsets(origin.before)
+        if (editorHasComposingSpan) {
+            ic.finishComposingText()
+            editorHasComposingSpan = false
+        }
         return swipeOffsets.lastIndex
     }
 
     override fun onBackspaceSwipeSelectionChanged(charCount: Int) {
-        selectingForSwipe = charCount > 0
-        val ic = currentInputConnection ?: return
-        if (swipeBaseCursor >= 0) {
-            val start = (swipeBaseCursor - swipeOffsets[charCount]).coerceAtLeast(0)
-            ic.setSelection(start, swipeBaseCursor)
+        val origin = swipeOrigin ?: return
+        val ic = swipeConnection?.takeIf { it === currentInputConnection } ?: return
+        val units = swipeOffsets.getOrNull(charCount) ?: return
+        if (ic.setSelection(origin.start - units, origin.start)) {
+            swipeUnits = units
+            renderSwipeDeleteCounter(charCount)
         }
-        // Show crisp visual counter in suggestion strip during swipe-delete
-        renderSwipeDeleteCounter(charCount)
     }
 
     override fun onBackspaceSwipeCommit(charCount: Int) {
-        selectingForSwipe = false
-        val ic = currentInputConnection ?: return
-        if (swipeBaseCursor >= 0) bannerCursor.reset(swipeBaseCursor)
-        bannerCursor.expectEdit(-swipeOffsets[charCount])
-        if (charCount > 0) {
-            if (swipeBaseCursor >= 0) {
-                val start = (swipeBaseCursor - swipeOffsets[charCount]).coerceAtLeast(0)
-                ic.beginBatchEdit()
-                try {
-                    ic.setSelection(start, swipeBaseCursor)
-                    ic.commitText("", 1)
-                } finally {
-                    ic.endBatchEdit()
+        val origin = swipeOrigin ?: return
+        val ic = swipeConnection
+        swipeOrigin = null
+        swipeConnection = null
+        try {
+            if (ic == null || ic !== currentInputConnection) return
+            ic.beginBatchEdit()
+            try {
+                val current = readWindow(ic, 512)
+                if (current?.matchesSwipe(origin, swipeUnits) != true) {
+                    resetComposingState(clearPreviousWord = true)
+                    lastAutoCorrection = null
+                    return
                 }
-            } else {
-                ic.deleteSurroundingText(swipeOffsets[charCount], 0)
+                markInternalEditWindow()
+                if (charCount > 0 && swipeOffsets.getOrNull(charCount) == swipeUnits && swipeUnits > 0 &&
+                    ic.commitText("", 1)) {
+                    resetComposingState(clearPreviousWord = true)
+                    bannerCursor.reset(origin.start)
+                    bannerCursor.expectEdit(-swipeUnits)
+                    lastPluginReplacement = null
+                    lastAutoCorrection = null
+                } else {
+                    if (swipeUnits > 0 && !ic.setSelection(origin.start, origin.start)) {
+                        resetComposingState(clearPreviousWord = true)
+                        return
+                    }
+                    bannerCursor.reset(origin.start)
+                    bannerCursor.expectEdit(0)
+                    if (composingText.isNotEmpty()) {
+                        editorHasComposingSpan = reattachComposingSpan(ic, composingText.toString())
+                        if (!editorHasComposingSpan) resetComposingState(clearPreviousWord = true)
+                    }
+                }
+            } finally {
+                ic.endBatchEdit()
             }
-            lastAutoCorrection = null
-        } else if (swipeBaseCursor >= 0) {
-            ic.setSelection(swipeBaseCursor, swipeBaseCursor)
+            syncAutoShift(ic)
+        } finally {
+            swipeUnits = 0
+            selectingForSwipe = false
+            refreshSaveBanner(SaveWordTrigger.DELETION)
         }
-        swipeBaseCursor = -1
-        syncAutoShift(ic)
-        refreshSaveBanner(SaveWordTrigger.DELETION)
     }
 
     override fun onKeyFeedback(action: KeyAction, keyXRatio: Float) {
@@ -831,7 +1061,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             // Visual slider 1..100% maps to physical 1..30% so haptics stay crisp and subtle.
             val visual = settings.vibrationStrength.coerceIn(1, 100)
             val physical = 1 + ((visual - 1) * 29) / 99
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            run {
                 val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     (getSystemService(VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
                 } else {
@@ -841,8 +1071,6 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                 val durationMs = (6L + (physical * 24L) / 100L).coerceIn(6L, 14L)
                 val amplitude = (15 + (physical * 215) / 100).coerceIn(1, 80)
                 vibrator?.vibrate(VibrationEffect.createOneShot(durationMs, amplitude))
-            } else {
-                keyboardView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             }
         }
         if (settings.soundEnabled && settings.soundVolume > 0) {
@@ -873,30 +1101,43 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         touchX: Float,
         touchY: Float,
         preserveCase: Boolean = false,
+        synthetic: Boolean = false,
     ) {
-        lastAutoCorrection = null
         lastPluginReplacement = null
         val text = if (preserveCase || shiftState == ShiftState.OFF) rawOutput else rawOutput.uppercase()
 
         val isWordCharacter = text.length == 1 && activeLayer == KeyboardLayer.LETTERS && activePack.isWordChar(text[0])
-        if (isWordCharacter && !isSensitiveField) {
+        if (isWordCharacter && !isSensitiveField && !literalField) {
+            lastAutoCorrection = null
             markInternalEditWindow()
             ic.beginBatchEdit()
             try {
                 detachStaleComposingIfCursorMoved(ic)
+                // A letter following a dot makes the preceding fragment part of a name or address.
+                if (composingText.endsWith(".")) commitComposingAsIs(ic)
                 if (composingText.isNotEmpty() && !editorHasComposingSpan) {
-                    reattachComposingSpan(ic, composingText.length)
+                    editorHasComposingSpan = reattachComposingSpan(ic, composingText.toString())
+                    if (!editorHasComposingSpan) resetComposingState(clearPreviousWord = true)
+                }
+                if (composingText.length >= SpatialBeamDecoder.MAX_WORD_LENGTH) {
+                    ic.finishComposingText()
+                    resetComposingState(clearPreviousWord = true)
                 }
                 // Always clear any stray editor composing span before starting a fresh word at the current cursor.
                 if (composingText.isEmpty()) {
                     ic.finishComposingText()
                     absorbAdjacentPrefixIntoComposing(ic)
                 }
-                bannerCursor.expectEdit(text.length)
                 composingText.append(text)
-                currentTouches.add(TouchSample(touchX, touchY, text[0]))
-                ic.setComposingText(composingText.toString(), 1)
-                editorHasComposingSpan = true
+                if (ic.setComposingText(composingText.toString(), 1)) {
+                    editorHasComposingSpan = true
+                    currentTouches.add(TouchSample(touchX, touchY, text[0], synthetic = synthetic))
+                } else {
+                    ic.finishComposingText()
+                    resetComposingState(clearPreviousWord = true)
+                    if (!ic.commitText(text, 1)) return
+                }
+                bannerCursor.expectEdit(text.length)
             } finally {
                 ic.endBatchEdit()
             }
@@ -907,19 +1148,32 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             refreshSaveBanner(SaveWordTrigger.TYPING)
         } else {
             detachStaleComposingIfCursorMoved(ic)
-            if (composingText.isNotEmpty()) {
+            // Delay the decision on a first dot until Space, Enter or the next character.
+            if (text == "." && composingText.isNotEmpty() && !composingText.endsWith(".") && !protectedToken) {
+                if (editorHasComposingSpan && ic.setComposingText(composingText.toString() + ".", 1)) {
+                    composingText.append('.')
+                } else {
+                    commitComposingAsIs(ic)
+                    if (!ic.commitText(text, 1)) return
+                }
+                bannerCursor.expectEdit(1)
+            } else if (composingText.isNotEmpty()) {
+                if (text.any(TokenGuard::startsAddress)) protectedToken = true
                 commitWithAutocorrectIfNeeded(ic, trailingSeparator = text)
             } else {
                 ic.finishComposingText()
-                ic.commitText(text, 1)
+                if (!ic.commitText(text, 1)) return
                 bannerCursor.expectEdit(text.length)
+                lastAutoCorrection = if (text.length == 1 && text[0] in ".,!?;:…") {
+                    lastAutoCorrection?.appendSeparator(text, bannerCursor.position)
+                } else null
             }
             if (shiftState == ShiftState.ONCE) {
                 shiftState = ShiftState.OFF
                 keyboardView.shiftState = shiftState
             }
-            if (text == "." || text == "!" || text == "?") {
-                previousWord = null
+            if (text in setOf(".", "!", "?", "…", "...") && composingText.isEmpty()) {
+                forgetTypingContext()
             }
             syncAutoShift(ic)
             refreshSaveBanner(SaveWordTrigger.TYPING)
@@ -927,8 +1181,9 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     }
 
     private fun handleSpaceTap(ic: android.view.inputmethod.InputConnection) {
+        lastPluginReplacement = null
         detachStaleComposingIfCursorMoved(ic)
-        if (!isSensitiveField && settings.wordReplacements.isNotEmpty() && tryApplyWordReplacementOnSpace(ic)) {
+        if (!isSensitiveField && settings.activeWordReplacements.isNotEmpty() && tryApplyWordReplacementOnSpace(ic)) {
             syncAutoShift(ic)
             hideSaveBanner()
             return
@@ -938,45 +1193,57 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         } else {
             // Safeguard: finish any stray composing region so Space never replaces an existing word.
             ic.finishComposingText()
-            ic.commitText(" ", 1)
-            bannerCursor.expectEdit(1)
+            if (ic.commitText(" ", 1)) {
+                bannerCursor.expectEdit(1)
+                lastAutoCorrection = lastAutoCorrection?.appendSeparator(" ", bannerCursor.position)
+            }
         }
         syncAutoShift(ic)
         refreshSaveBanner(SaveWordTrigger.SPACE)
     }
 
-    private fun tryApplyWordReplacementOnSpace(ic: android.view.inputmethod.InputConnection): Boolean {
-        val rules = settings.wordReplacements
-        if (rules.isEmpty()) return false
-        val maxTriggerLen = rules.maxOfOrNull { it.trigger.trim().length } ?: 0
-        if (maxTriggerLen <= 0) return false
-
-        val before = ic.getTextBeforeCursor(maxTriggerLen + 4, 0)?.toString().orEmpty()
-        val match = WordReplacementMatcher.matchTokenBeforeCursor(before, rules) ?: return false
-
-        markInternalEditWindow()
-        ic.beginBatchEdit()
-        try {
-            if (composingText.isNotEmpty() && composingText.toString() == match.matchedTrigger && editorHasComposingSpan) {
-                ic.commitText(match.replacement, 1)
-            } else {
-                ic.finishComposingText()
-                ic.deleteSurroundingText(match.matchedTrigger.length, 0)
-                ic.commitText(match.replacement, 1)
-            }
-        } finally {
-            ic.endBatchEdit()
+    private fun tryApplyWordReplacementOnSpace(ic: InputConnection): Boolean {
+        val rules = settings.activeWordReplacements
+        val maxLength = rules.maxOfOrNull { it.trigger.length } ?: return false
+        val window = readWindow(ic, maxLength + 1)
+        if (window == null || window.selection.isNotEmpty() || window.after.firstOrNull()?.isWhitespace() == false ||
+            window.after.isEmpty() && ic.getTextAfterCursor(1, 0)?.length != 0) {
+            commitComposingAsIs(ic)
+            return false
         }
-        resetComposingState(clearPreviousWord = false)
+        val match = WordReplacementMatcher.matchAtCursor(window, rules) ?: return false
+        if (!replaceBefore(ic, window, match.matchedTrigger, match.replacement)) return false
         lastAutoCorrection = LastAutoCorrection(
+            cursorEnd = bannerCursor.position,
             originalTyped = match.matchedTrigger,
             committedWord = match.replacement,
             trailingSeparator = "",
             locale = activePack.code,
         )
-        bannerCursor.expectEdit(match.replacement.length - match.matchedTrigger.length)
-        previousWord = match.replacement
         return true
+    }
+
+    private fun replaceBefore(
+        ic: InputConnection, window: EditorWindow, expected: String, replacement: String,
+    ): Boolean {
+        if (window.selection.isNotEmpty() || !window.before.endsWith(expected) || currentInputConnection !== ic) return false
+        val from = window.start - expected.length
+        markInternalEditWindow()
+        ic.beginBatchEdit()
+        try {
+            commitComposingAsIs(ic)
+            forgetTypingContext()
+            if (!ic.setSelection(from, window.start)) return false
+            if (readWindow(ic, 1)?.selects(from, expected) != true || !ic.commitText(replacement, 1)) {
+                ic.setSelection(window.start, window.start)
+                return false
+            }
+            bannerCursor.reset(window.start)
+            bannerCursor.expectEdit(replacement.length - expected.length)
+            return true
+        } finally {
+            ic.endBatchEdit()
+        }
     }
 
     private fun handleEnterTap(ic: android.view.inputmethod.InputConnection) {
@@ -997,49 +1264,42 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
             ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
         }
-        previousWord = null
+        forgetTypingContext()
         syncAutoShift(ic)
         hideSaveBanner()
     }
 
     private fun handleBackspaceTap(ic: android.view.inputmethod.InputConnection) {
+        lastPluginReplacement = null
         // Flush-cursor autocorrect revert:
         // 1st tap removes trailing space/separator so cursor sits flush against the corrected word;
         // 2nd tap (while flush) reverts the corrected word back to what the user typed.
         if (composingText.isEmpty() && lastAutoCorrection != null) {
             val undo = lastAutoCorrection!!
-            val lookback = (undo.committedWord.length + undo.trailingSeparator.length + 4).coerceAtLeast(16)
-            val before = ic.getTextBeforeCursor(lookback, 0)?.toString().orEmpty()
-            when (val action = AutocorrectUndoTracker.resolveBackspace(undo, before)) {
-                is BackspaceUndoAction.DeleteSeparatorOnly -> {
-                    markInternalEditWindow()
-                    ic.finishComposingText()
-                    ic.deleteSurroundingText(action.separatorLength, 0)
-                    bannerCursor.expectEdit(-action.separatorLength)
-                    lastAutoCorrection = action.updatedState
-                    syncAutoShift(ic)
-                    refreshSaveBanner(SaveWordTrigger.DELETION)
-                    return
-                }
-                is BackspaceUndoAction.RevertWord -> {
-                    markInternalEditWindow()
-                    ic.beginBatchEdit()
-                    try {
+            lastAutoCorrection = null
+            val window = readWindow(ic, undo.committedWord.length + undo.trailingSeparator.length + 1)
+            if (window != null && window.selection.isEmpty() && undo.cursorEnd >= 0) {
+                when (val action = AutocorrectUndoTracker.resolveBackspace(undo, window.before, window.start)) {
+                    is BackspaceUndoAction.DeleteSeparatorOnly -> {
+                        markInternalEditWindow()
                         ic.finishComposingText()
-                        ic.deleteSurroundingText(action.committedLength, 0)
-                        ic.commitText(action.originalTyped, 1)
-                    } finally {
-                        ic.endBatchEdit()
+                        if (ic.deleteSurroundingText(action.separatorLength, 0)) {
+                            bannerCursor.reset(window.start)
+                            bannerCursor.expectEdit(-action.separatorLength)
+                            lastAutoCorrection = action.updatedState
+                            syncAutoShift(ic)
+                            refreshSaveBanner(SaveWordTrigger.DELETION)
+                        }
+                        return
                     }
-                    lastAutoCorrection = null
-                    bannerCursor.expectEdit(action.originalTyped.length - action.committedLength)
-                    previousWord = action.originalTyped
-                    syncAutoShift(ic)
-                    refreshSaveBanner(SaveWordTrigger.UNDO)
-                    return
-                }
-                BackspaceUndoAction.None -> {
-                    lastAutoCorrection = null
+                    is BackspaceUndoAction.RevertWord -> {
+                        if (replaceBefore(ic, window, undo.committedWord, action.originalTyped)) {
+                            syncAutoShift(ic)
+                            refreshSaveBanner(SaveWordTrigger.UNDO)
+                        }
+                        return
+                    }
+                    BackspaceUndoAction.None -> Unit
                 }
             }
         }
@@ -1050,19 +1310,16 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             markInternalEditWindow()
             ic.beginBatchEdit()
             try {
+                val updated = composingText.substring(0, composingText.lastIndex)
+                val deleted = if (editorHasComposingSpan) ic.setComposingText(updated, 1)
+                    else ic.deleteSurroundingText(1, 0)
+                if (!deleted) return
                 bannerCursor.expectEdit(-1)
-                composingText.deleteCharAt(composingText.length - 1)
-                if (currentTouches.isNotEmpty()) currentTouches.removeAt(currentTouches.lastIndex)
-                if (editorHasComposingSpan) {
-                    if (composingText.isEmpty()) {
-                        ic.setComposingText("", 1)
-                        ic.finishComposingText()
-                        editorHasComposingSpan = false
-                    } else {
-                        ic.setComposingText(composingText.toString(), 1)
-                    }
-                } else {
-                    ic.deleteSurroundingText(1, 0)
+                if (!composingText.endsWith(".") && currentTouches.isNotEmpty()) currentTouches.removeAt(currentTouches.lastIndex)
+                composingText.deleteCharAt(composingText.lastIndex)
+                if (composingText.isEmpty() && editorHasComposingSpan) {
+                    ic.finishComposingText()
+                    editorHasComposingSpan = false
                 }
             } finally {
                 ic.endBatchEdit()
@@ -1077,17 +1334,16 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         try {
             ic.finishComposingText()
             val selected = ic.getSelectedText(0)
+            forgetTypingContext()
             if (!TextUtils.isEmpty(selected)) {
-                bannerCursor.expectEdit(0)
-                ic.commitText("", 1)
+                if (ic.commitText("", 1)) bannerCursor.expectEdit(0)
             } else {
                 val before = ic.getTextBeforeCursor(128, 0)?.toString()
                 if (before.isNullOrEmpty()) {
                     sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
                 } else {
                     val units = EmojiDeletion.units(before)
-                    bannerCursor.expectEdit(-units)
-                    ic.deleteSurroundingText(units, 0)
+                    if (ic.deleteSurroundingText(units, 0)) bannerCursor.expectEdit(-units)
                 }
             }
         } finally {
@@ -1102,7 +1358,16 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     }
 
     private fun absorbAdjacentPrefixIntoComposing(ic: android.view.inputmethod.InputConnection) {
-        val before = ic.getTextBeforeCursor(64, 0)?.toString().orEmpty()
+        previousWord = null
+        protectedToken = true
+        val nearby = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ic.getSurroundingText(128, 128, 0)?.let {
+                EditorWindow.read(it.text, it.offset, it.selectionStart, it.selectionEnd, 128, 128)
+            }
+        } else null
+        val before = nearby?.before ?: ic.getTextBeforeCursor(128, 0)?.toString() ?: return
+        val after = nearby?.after ?: ic.getTextAfterCursor(128, 0)?.toString() ?: return
+        protectedToken = TokenGuard.isAddressAtCursor(before, after)
         if (before.isEmpty()) return
         val extracted = AdjacentWordExtractor.extract(before) { ch -> activePack.isWordChar(ch) }
         if (extracted.previousWord != null) {
@@ -1110,6 +1375,10 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         }
         val prefix = extracted.currentWordPrefix
         if (prefix.isEmpty()) return
+        if (prefix.length >= SpatialBeamDecoder.MAX_WORD_LENGTH || !reattachComposingSpan(ic, prefix)) {
+            protectedToken = true
+            return
+        }
 
         markInternalEditWindow()
         composingText.setLength(0)
@@ -1123,42 +1392,40 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                     x = bounds?.centerX ?: 0f,
                     y = bounds?.centerY ?: 0f,
                     literalChar = ch,
+                    synthetic = true,
                 )
             )
         }
 
         // Prefer non-destructive setComposingRegion when cursor offset is available so editors never flicker or drop state.
-        reattachComposingSpan(ic, prefix.length)
         editorHasComposingSpan = true
     }
 
-    private fun reattachComposingSpan(ic: android.view.inputmethod.InputConnection, length: Int) {
-        if (length <= 0) return
-        val extractedText = ic.getExtractedText(ExtractedTextRequest(), 0)
-        val cursor = extractedText?.selectionStart ?: -1
-        if (cursor >= length && extractedText != null && extractedText.selectionStart == extractedText.selectionEnd) {
-            ic.setComposingRegion(cursor - length, cursor)
-        } else {
-            val existing = ic.getTextBeforeCursor(length, 0)?.toString().orEmpty()
-            if (existing.length == length) {
-                ic.deleteSurroundingText(length, 0)
-                ic.setComposingText(existing, 1)
-            }
-        }
+    private fun reattachComposingSpan(ic: InputConnection, prefix: String): Boolean {
+        if (prefix.isEmpty()) return false
+        val window = readWindow(ic, prefix.length + 1) ?: return false
+        if (window.selection.isNotEmpty() || !window.before.endsWith(prefix)) return false
+        if (window.start > prefix.length && (window.before.length == prefix.length ||
+                activePack.isWordChar(window.before.first()))) return false
+        return ic.setComposingRegion(window.start - prefix.length, window.start)
     }
 
     private fun commitWithAutocorrectIfNeeded(
         ic: android.view.inputmethod.InputConnection,
         trailingSeparator: String,
     ) {
-        val original = composingText.toString()
-        val touchesSnapshot = currentTouches.toList()
+        val composing = composingText.toString()
+        val original = composing.removeSuffix(".")
+        val separator = if (composing.length != original.length) ".$trailingSeparator" else trailingSeparator
+        val touchesSnapshot = currentTouches
         val loc = activePack.code
-        val dict = if (!isSensitiveField) dictionaryRepo.getDictionary(loc) else null
+        val eligible = !isSensitiveField && !literalField && !protectedToken &&
+            original.length <= SpatialBeamDecoder.MAX_WORD_LENGTH
+        val dict = if (eligible) dictionaryRepo.cached(loc) else null
 
         // Resolve Abyss autocorrect synchronously right on word boundary using warm trie cache.
-        val corrected = if (!isSensitiveField && original.length >= 2) {
-            val litFreq = dict?.lookupFrequency(original) ?: 0
+        val corrected = if (dict != null && original.length >= 2) {
+            val litFreq = dict.lookupFrequency(original)
             val litPersonal = personalDictionary.contains(original, loc)
             val skipDecode = litPersonal || litFreq >= 100
             if (skipDecode) {
@@ -1174,55 +1441,56 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                     personalDictionary = personalDictionary,
                     previousWord = previousWord,
                     mode = AutocorrectMode.ABYSS,
+                    suggestions = false,
                 ).autocorrectWord
             }
         } else {
             null
         }
         val committed = corrected ?: original
-        bannerCursor.expectEdit(committed.length - original.length + trailingSeparator.length)
-
         markInternalEditWindow()
-        if (editorHasComposingSpan) {
-            ic.commitText(committed + trailingSeparator, 1)
+        val written = if (editorHasComposingSpan) {
+            ic.commitText(committed + separator, 1)
         } else {
-            val before = ic.getTextBeforeCursor(original.length, 0)?.toString().orEmpty()
-            if (before == original && !committed.equals(original, ignoreCase = false)) {
-                ic.beginBatchEdit()
-                try {
-                    ic.deleteSurroundingText(original.length, 0)
-                    ic.commitText(committed + trailingSeparator, 1)
-                } finally {
-                    ic.endBatchEdit()
+            if (committed != original && reattachComposingSpan(ic, composing)) {
+                ic.commitText(committed + separator, 1)
+            } else {
+                if (trailingSeparator.isNotEmpty() && ic.commitText(trailingSeparator, 1)) {
+                    bannerCursor.expectEdit(trailingSeparator.length)
                 }
-            } else if (trailingSeparator.isNotEmpty()) {
-                ic.commitText(trailingSeparator, 1)
+                false
             }
         }
+        if (!written) {
+            lastAutoCorrection = null
+            resetComposingState(clearPreviousWord = true)
+            return
+        }
+        bannerCursor.expectEdit(committed.length - original.length + trailingSeparator.length)
         editorHasComposingSpan = false
 
-        if (!isSensitiveField && original.isNotEmpty()) {
-            if (corrected != null && !corrected.equals(original, ignoreCase = true)) {
-                lastAutoCorrection = LastAutoCorrection(
-                    originalTyped = original,
-                    committedWord = corrected,
-                    trailingSeparator = trailingSeparator,
-                    locale = loc,
-                )
-            } else {
-                lastAutoCorrection = null
-                personalDictionary.recordKnownWordUse(committed, loc)
-            }
-
-            if (touchesSnapshot.size == committed.length) {
-                touchProfile.learnFromCommittedWord(loc, committed, touchesSnapshot, keyboardView.geometry)
-            }
-            previousWord?.let { prev ->
-                personalDictionary.recordBigram(prev, committed, loc)
-            }
+        val changed = corrected != null && !corrected.equals(original, ignoreCase = true)
+        lastAutoCorrection = if (changed) {
+            LastAutoCorrection(original, committed, separator, loc, bannerCursor.position)
+        } else null
+        // Machine guesses and reconstructed taps are not evidence of user preference.
+        if (eligible && original.isNotEmpty()) {
+            if (!privateEditor && !changed && touchesSnapshot.any { !it.synthetic }) {
+                if (dictionaryReady) {
+                    personalDictionary.recordKnownWordUse(committed, loc)
+                    previousWord?.takeIf { it == lastTypedWord }?.let {
+                        personalDictionary.recordBigram(it, committed, loc)
+                    }
+                }
+                if (touchReady && touchesSnapshot.size == committed.length) {
+                    touchProfile.learnFromCommittedWord(loc, committed, touchesSnapshot, keyboardView.geometry)
+                }
+                lastTypedWord = committed
+                markLearningDirtyAndMaybePersist()
+            } else lastTypedWord = null
             previousWord = committed
-            markLearningDirtyAndMaybePersist()
-        }
+            if (separator.any { it in ".!?…\n" }) forgetTypingContext()
+        } else forgetTypingContext()
 
         resetComposingState(clearPreviousWord = false)
     }
@@ -1252,7 +1520,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         currentTouches.clear()
         editorHasComposingSpan = false
         offerSaveWord = null
-        if (clearPreviousWord) previousWord = null
+        if (clearPreviousWord) forgetTypingContext()
     }
 
     private fun cancelPendingBannerTimer() {
@@ -1287,9 +1555,11 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     private fun unknownWordAtCursor(trigger: SaveWordTrigger): String? {
         if (!bannerActive || isSensitiveField || emojiPanel != null || selectingForSwipe) return null
         val word = wordAtCursor(trigger) ?: return null
+        if (protectedToken && composingText.isNotEmpty()) return null
         val loc = activePack.code
-        if (personalDictionary.contains(word, loc)) return null
-        return word.takeUnless { (dictionaryRepo.getDictionary(loc)?.lookupFrequency(it) ?: 0) > 0 }
+        val dict = dictionaryRepo.cached(loc) ?: return null
+        if (!dictionaryReady || personalDictionary.contains(word, loc) || SpatialBeamDecoder.isSupplemental(word, loc)) return null
+        return word.takeUnless { dict.lookupFrequency(it) > 0 }
     }
 
     private fun refreshSaveBanner(trigger: SaveWordTrigger) {
@@ -1318,20 +1588,43 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
     private fun renderSuggestionBar() {
         if (!::suggestionSlotsContainer.isInitialized) return
+        if (selectingForSwipe) {
+            renderSwipeDeleteCounter(swipeOffsets.indexOf(swipeUnits))
+            return
+        }
         val palette = resolvePalette()
         updatePluginButtonVisual(palette)
 
         val undoPlugin = lastPluginReplacement
         val saveWord = offerSaveWord.takeIf { bannerActive && !isSensitiveField }
         val stripText = palette.stripTextColor()
-        val bannerKey = "${undoPlugin != null}|${saveWord.orEmpty()}|${palette.keyAction}|$stripText|${palette.keyText}"
+        val bannerKey = "${pendingResult != null}|${undoPlugin != null}|${saveWord.orEmpty()}|${palette.keyAction}|$stripText|${palette.keyText}"
         if (bannerKey == lastRenderedBannerKey) return
         lastRenderedBannerKey = bannerKey
 
         suggestionSlotsContainer.removeAllViews()
 
         // 1. Undo chip right after a DeepSeek replacement
-        if (undoPlugin != null) {
+        if (pendingResult != null && !isSensitiveField) {
+            suggestionSlotsContainer.addView(
+                makeActionChip(getString(R.string.insert_result), palette.keyAction, palette.keyText) {
+                    val result = pendingResult ?: return@makeActionChip
+                    val ic = currentInputConnection ?: return@makeActionChip
+                    if (isSensitiveEditor(currentInputEditorInfo)) return@makeActionChip
+                    commitComposingAsIs(ic)
+                    val doc = readDocument(ic) ?: return@makeActionChip editorFailure()
+                    if (doc.start != doc.end) return@makeActionChip editorFailure()
+                    if (!doc.fits(result, removed = 0)) return@makeActionChip editorFailure(AnjiErrorCode.DEEPSEEK_LIMIT)
+                    if (!ic.commitText(result, 1)) return@makeActionChip editorFailure()
+                    pendingResult = null
+                    forgetTypingContext()
+                    lastAutoCorrection = null
+                    bannerCursor.reset(doc.start + result.length)
+                    hideSaveBanner()
+                    renderSuggestionBar()
+                }
+            )
+        } else if (undoPlugin != null) {
             suggestionSlotsContainer.addView(
                 makeActionChip(
                     label = getString(R.string.ime_undo_plugin),
@@ -1357,11 +1650,20 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                         hideSaveBanner()
                         return@makeActionChip
                     }
-                    personalDictionary.addExplicit(saveWord, activePack.code)
-                    offerSaveWord = null
-                    learningStateDirty = true
-                    persistLearningStateAsync(force = true)
-                    Toast.makeText(this, getString(R.string.ime_word_saved, saveWord), Toast.LENGTH_SHORT).show()
+                    val locale = activePack.code
+                    val session = inputSession
+                    scope.launch {
+                        try {
+                            withContext(NonCancellable + Dispatchers.IO) {
+                                preferences.editDictionary { it.addExplicit(saveWord, locale) }
+                            }
+                            if (session == inputSession) {
+                                Toast.makeText(this@AnjiInputMethodService, getString(R.string.ime_word_saved, saveWord), Toast.LENGTH_SHORT).show()
+                            }
+                        } catch (e: AnjiException) {
+                            storageError(e.errorCode)
+                        }
+                    }
                     hideSaveBanner()
                 }
             )
@@ -1372,20 +1674,23 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         if (!::suggestionSlotsContainer.isInitialized) return
         lastRenderedBannerKey = null
         val palette = resolvePalette()
-        suggestionSlotsContainer.removeAllViews()
-        val tv = TextView(this).apply {
-            text = if (charCount > 0) getString(R.string.ime_swipe_delete_count, charCount) else ""
+        val tv = swipeCounter ?: TextView(this).apply {
             gravity = Gravity.CENTER
             typeface = Typeface.DEFAULT_BOLD
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setTextColor(palette.stripTextColor())
             includeFontPadding = false
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.MATCH_PARENT,
             )
         }
-        suggestionSlotsContainer.addView(tv)
+        swipeCounter = tv
+        tv.setTextColor(palette.stripTextColor())
+        if (tv.parent == null) {
+            suggestionSlotsContainer.removeAllViews()
+            suggestionSlotsContainer.addView(tv)
+        }
+        tv.text = if (charCount > 0) resources.getQuantityString(R.plurals.ime_swipe_delete_count, charCount, charCount) else ""
     }
 
     private fun makeActionChip(label: String, bgColor: Int, textColor: Int, onClick: () -> Unit): TextView {
@@ -1475,67 +1780,104 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         }
     }
 
+    private fun readDocument(ic: InputConnection): PluginDocument? {
+        val state = ic.getExtractedText(ExtractedTextRequest(), 0) ?: return null
+        val text = state.text?.toString() ?: return null
+        if (text.length > PluginDocument.LIMIT || state.partialStartOffset >= 0) return null
+        val lo = minOf(state.selectionStart, state.selectionEnd)
+        val hi = maxOf(state.selectionStart, state.selectionEnd)
+        if (lo < 0 || hi > text.length) return null
+        return PluginDocument.verified(
+            text, state.startOffset, lo, hi, ic.getSelectedText(0)?.toString(),
+            ic.getTextBeforeCursor(lo + 1, 0)?.toString(),
+            ic.getTextAfterCursor(text.length - hi + 1, 0)?.toString(),
+        )
+    }
+
+    private fun editorFailure(code: AnjiErrorCode = AnjiErrorCode.EDITOR_WRITE) {
+        val message = when (code) {
+            AnjiErrorCode.LOCAL_NETWORK -> R.string.local_error
+            AnjiErrorCode.DEEPSEEK_LIMIT -> R.string.result_too_long
+            AnjiErrorCode.EDITOR_UNCONFIRMED -> R.string.result_unconfirmed
+            AnjiErrorCode.EDITOR_READ -> R.string.editor_read_failed
+            AnjiErrorCode.EDITOR_WRITE -> R.string.editor_changed
+            AnjiErrorCode.DEEPSEEK_INCOMPLETE -> R.string.incomplete_result
+            AnjiErrorCode.DEEPSEEK_NO_TEXT -> R.string.ime_plugin_no_text
+            else -> R.string.ime_plugin_error
+        }
+        Toast.makeText(this, getString(message, code.code), Toast.LENGTH_LONG).show()
+    }
+
+    private fun replaceVerified(ic: InputConnection, expected: PluginDocument, from: Int, to: Int, value: String): Boolean {
+        ic.beginBatchEdit()
+        try {
+            if (readDocument(ic) != expected) return false
+            if (!ic.setSelection(from, to)) return false
+            if (readDocument(ic) != expected.copy(start = from, end = to)) return false
+            if (!ic.commitText(value, 1)) {
+                ic.setSelection(expected.start, expected.end)
+                return false
+            }
+            bannerCursor.reset(from + value.length)
+            lastAutoCorrection = null
+            forgetTypingContext()
+            hideSaveBanner()
+        } finally {
+            ic.endBatchEdit()
+        }
+        return true
+    }
+
     private fun runDeepSeekPreset(preset: PromptPreset) {
         val ic = currentInputConnection ?: return
+        if (isSensitiveField || isSensitiveEditor(currentInputEditorInfo) || isPluginBusy) return
         commitComposingAsIs(ic)
-
-        val selected = ic.getSelectedText(0)?.toString()
-        val fullText = ic.getExtractedText(ExtractedTextRequest(), 0)?.text?.toString()
-            ?: buildString {
-                append(ic.getTextBeforeCursor(4000, 0) ?: "")
-                append(ic.getTextAfterCursor(4000, 0) ?: "")
-            }
-
-        val target = deepSeekPlugin.selectTextTarget(selected, fullText)
-        if (target == null) {
-            Toast.makeText(this, getString(R.string.ime_plugin_no_text, AnjiErrorCode.DEEPSEEK_NO_TEXT.code), Toast.LENGTH_SHORT).show()
-            return
-        }
-
+        val original = readDocument(ic) ?: return editorFailure(AnjiErrorCode.EDITOR_READ)
+        val input = original.target
+        if (input.isEmpty()) return editorFailure(AnjiErrorCode.DEEPSEEK_NO_TEXT)
+        val session = inputSession
+        val config = settings.deepSeek
+        pendingResult = null
+        lastPluginReplacement = null
         isPluginBusy = true
-        updatePluginButtonVisual(resolvePalette())
-
-        pluginJob?.cancel()
+        renderSuggestionBar()
         pluginJob = scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
-                    deepSeekPlugin.execute(
-                        inputText = target.textToProcess,
-                        preset = preset,
-                        isSensitiveField = isSensitiveField,
-                    )
+                    if (!LocalNetworkAccess.granted(this@AnjiInputMethodService) &&
+                        ServerNetwork.needsPermission(config.serverUrl)) {
+                        throw AnjiException(AnjiErrorCode.LOCAL_NETWORK, "Local network permission required")
+                    }
+                    ensureActive()
+                    deepSeekPlugin.execute(input, preset, isSensitiveField = false, config = config)
                 }
-                val liveIc = currentInputConnection ?: return@launch
-                if (target.isSelectionOnly) {
-                    liveIc.commitText(result, 1)
+                if (session != inputSession || ic !== currentInputConnection || config != settings.deepSeek ||
+                    isSensitiveEditor(currentInputEditorInfo) || isSensitiveField) return@launch
+                if (!original.fits(result)) {
+                    editorFailure(AnjiErrorCode.DEEPSEEK_LIMIT)
+                } else if (replaceVerified(ic, original, original.from, original.to, result)) {
+                    val undo = LastPluginReplacement(original, result)
+                    if (readDocument(ic) == undo.expected) lastPluginReplacement = undo
+                    else editorFailure(AnjiErrorCode.EDITOR_UNCONFIRMED)
                 } else {
-                    val extracted = liveIc.getExtractedText(ExtractedTextRequest(), 0)
-                    if (extracted != null) {
-                        liveIc.setSelection(0, extracted.text.length)
-                        liveIc.commitText(result, 1)
-                    } else {
-                        val beforeLen = liveIc.getTextBeforeCursor(10_000, 0)?.length ?: 0
-                        val afterLen = liveIc.getTextAfterCursor(10_000, 0)?.length ?: 0
-                        liveIc.deleteSurroundingText(beforeLen, afterLen)
-                        liveIc.commitText(result, 1)
+                    pendingResult = result
+                    editorFailure()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (session == inputSession) {
+                    val code = (e as? AnjiException)?.errorCode ?: AnjiErrorCode.DEEPSEEK_UNEXPECTED
+                    editorFailure(code)
+                    if (code == AnjiErrorCode.LOCAL_NETWORK && !LocalNetworkAccess.explained(this@AnjiInputMethodService)) {
+                        openAnjiSettings()
                     }
                 }
-                lastPluginReplacement = LastPluginReplacement(
-                    originalText = target.originalFullOrSelectedText,
-                    replacedText = result,
-                    wasSelectionOnly = target.isSelectionOnly,
-                )
-            } catch (e: AnjiException) {
-                Toast.makeText(
-                    this@AnjiInputMethodService,
-                    getString(R.string.ime_plugin_error, e.errorCode.code),
-                    Toast.LENGTH_LONG,
-                ).show()
-            } catch (_: Exception) {
-                Toast.makeText(this@AnjiInputMethodService, getString(R.string.ime_plugin_error, AnjiErrorCode.DEEPSEEK_UNEXPECTED.code), Toast.LENGTH_SHORT).show()
             } finally {
-                isPluginBusy = false
-                renderSuggestionBar()
+                if (session == inputSession) {
+                    isPluginBusy = false
+                    renderSuggestionBar()
+                }
             }
         }
     }
@@ -1543,45 +1885,56 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     private fun revertLastPluginReplacement() {
         val undo = lastPluginReplacement ?: return
         val ic = currentInputConnection ?: return
-        if (undo.wasSelectionOnly) {
-            val before = ic.getTextBeforeCursor(undo.replacedText.length, 0)?.toString().orEmpty()
-            if (before == undo.replacedText) {
-                ic.deleteSurroundingText(undo.replacedText.length, 0)
-                ic.commitText(undo.originalText, 1)
-            }
-        } else {
-            val extracted = ic.getExtractedText(ExtractedTextRequest(), 0)
-            if (extracted != null) {
-                ic.setSelection(0, extracted.text.length)
-                ic.commitText(undo.originalText, 1)
-            }
+        val from = undo.original.from
+        if (isSensitiveEditor(currentInputEditorInfo) ||
+            !replaceVerified(ic, undo.expected, from, from + undo.result.length, undo.original.target)) {
+            editorFailure()
+        } else if (readDocument(ic)?.text != undo.original.text) {
+            editorFailure(AnjiErrorCode.EDITOR_UNCONFIRMED)
         }
         lastPluginReplacement = null
         renderSuggestionBar()
     }
 
-    // --- Helpers ---
-
     private fun markLearningDirtyAndMaybePersist() {
         learningStateDirty = true
         val now = SystemClock.uptimeMillis()
         if (now - lastPersistMs >= 15_000L) {
-            persistLearningStateAsync(force = false)
+            persistLearningStateAsync()
         }
     }
 
-    private fun persistLearningStateAsync(force: Boolean = false) {
-        if (!force && !learningStateDirty) return
+    private fun persistLearningStateAsync() {
+        if ((!dictionaryReady && !touchReady) || !learningStateDirty || saving) return
         lastPersistMs = SystemClock.uptimeMillis()
         learningStateDirty = false
-        scope.launch(Dispatchers.IO) { persistLearningState(force = true) }
+        saving = true
+        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            try {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    if (dictionaryReady) preferences.savePersonalDictionary(personalDictionary)
+                    if (touchReady) preferences.saveAdaptiveTouchProfile(touchProfile)
+                }
+            } catch (e: Exception) {
+                learningStateDirty = true
+                storageError((e as? AnjiException)?.errorCode ?: AnjiErrorCode.PERSONAL_DICT_SAVE)
+                return@launch
+            } finally {
+                saving = false
+            }
+            if (!bannerActive && learningStateDirty) persistLearningStateAsync()
+        }
     }
 
-    private fun persistLearningState(force: Boolean = false) {
-        if (!force && !learningStateDirty) return
-        learningStateDirty = false
-        runCatching { preferences.savePersonalDictionary(personalDictionary) }
-        runCatching { preferences.saveAdaptiveTouchProfile(touchProfile) }
+    private fun preferLiteralInput(info: EditorInfo?): Boolean {
+        val type = info?.inputType ?: return true
+        if (type and InputType.TYPE_MASK_CLASS != InputType.TYPE_CLASS_TEXT) return true
+        return type and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS != 0 ||
+            when (type and InputType.TYPE_MASK_VARIATION) {
+                InputType.TYPE_TEXT_VARIATION_URI, InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+                InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS -> true
+                else -> false
+            }
     }
 
     private fun isSensitiveEditor(info: EditorInfo?): Boolean {

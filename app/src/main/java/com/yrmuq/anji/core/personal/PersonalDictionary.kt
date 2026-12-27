@@ -5,6 +5,7 @@ import com.yrmuq.anji.core.errors.AnjiErrorCode
 import com.yrmuq.anji.core.errors.AnjiException
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.PriorityQueue
 
 data class PersonalWordEntry(
     val word: String,
@@ -23,24 +24,51 @@ class PersonalDictionary {
         const val SCHEMA_VERSION = 1
         private const val MAX_BIGRAMS_PER_PREV = 24
         private const val COMMON_WORD_FREQUENCY = 255
+        internal const val MAX_CONTEXTS = 2048
+        const val MAX_WORD_LENGTH = 48
+        // Bound worst-case trie nodes, including keys without shared prefixes.
+        internal const val MAX_INDEX_CHARS = 160_000
     }
 
     private val wordsByLocale = HashMap<String, LinkedHashMap<String, PersonalWordEntry>>()
     private val correctionTries = HashMap<String, TextWordlistDict>()
     private val blockedByLocale = HashMap<String, MutableSet<String>>()
-    private val bigramsByLocale = HashMap<String, HashMap<String, LinkedHashMap<String, Int>>>()
+    private val bigramsByLocale = HashMap<String, LinkedHashMap<String, Map<String, Int>>>()
+    private var indexChars = 0
+    internal var removedData = false
+        private set
+    var droppedPairs = 0
+        private set
+    private var revision = 0L
+    private var sortedWords: List<PersonalWordEntry>? = null
+
+    private fun invalidateWords() {
+        revision++
+        sortedWords = null
+    }
+
+    private fun indexCost(key: String) = if (key.length <= MAX_WORD_LENGTH) key.length else 0
 
     @Synchronized
     fun addExplicit(word: String, locale: String, nowMs: Long = System.currentTimeMillis()): Boolean {
         val clean = normalize(word) ?: return false
         val loc = locale.lowercase()
-        blockedByLocale[loc]?.remove(clean.lowercase())
-        val map = wordsByLocale.getOrPut(loc) { LinkedHashMap() }
+        if (clean.length > MAX_WORD_LENGTH || (loc != "ru" && loc != "en")) return false
         val key = clean.lowercase()
+        if (key.length > MAX_WORD_LENGTH) return false
+        val map = wordsByLocale.getOrPut(loc) { LinkedHashMap() }
         val existing = map[key]
-        if (existing == null) correctionTries.remove(loc)
+        if (existing == null) {
+            if (indexChars + key.length > MAX_INDEX_CHARS) {
+                throw AnjiException(AnjiErrorCode.PERSONAL_DICT_LIMIT, "Personal dictionary index is full")
+            }
+            indexChars += key.length
+            correctionTries[loc]?.addWord(key, COMMON_WORD_FREQUENCY)
+        }
+        blockedByLocale[loc]?.remove(key)
+        invalidateWords()
         map[key] = if (existing != null) {
-            existing.copy(word = clean, frequency = existing.frequency + 1)
+            existing.copy(word = clean, frequency = existing.frequency.coerceAtMost(9999) + 1)
         } else {
             PersonalWordEntry(word = clean, locale = loc, frequency = 3, addedAtMs = nowMs)
         }
@@ -53,23 +81,26 @@ class PersonalDictionary {
         val loc = locale.lowercase()
         val key = clean.lowercase()
         val existing = wordsByLocale[loc]?.get(key) ?: return
-        wordsByLocale[loc]!![key] = existing.copy(frequency = (existing.frequency + 1).coerceAtMost(10_000))
+        invalidateWords()
+        wordsByLocale[loc]!![key] = existing.copy(frequency = existing.frequency.coerceAtMost(9999) + 1)
     }
 
     @Synchronized
     fun recordBigram(prevWord: String, nextWord: String, locale: String) {
         val prev = normalize(prevWord)?.lowercase() ?: return
         val next = normalize(nextWord)?.lowercase() ?: return
-        if (prev.length < 2 || next.length < 2) return
+        if (prev.length !in 2..MAX_WORD_LENGTH || next.length !in 2..MAX_WORD_LENGTH) return
         val loc = locale.lowercase()
-        if (isBlocked(next, loc)) return
-        val localeMap = bigramsByLocale.getOrPut(loc) { HashMap() }
-        val followers = localeMap.getOrPut(prev) { LinkedHashMap() }
-        followers[next] = (followers[next] ?: 0) + 1
+        if (loc !in listOf("ru", "en") || isBlocked(prev, loc) || isBlocked(next, loc)) return
+        val localeMap = bigramsByLocale.getOrPut(loc) { LinkedHashMap() }
+        val followers = LinkedHashMap(localeMap.remove(prev).orEmpty())
+        followers[next] = (followers[next] ?: 0).coerceAtMost(Int.MAX_VALUE - 1) + 1
         if (followers.size > MAX_BIGRAMS_PER_PREV) {
             val weakest = followers.entries.minByOrNull { it.value }?.key
             if (weakest != null) followers.remove(weakest)
         }
+        localeMap[prev] = followers
+        if (localeMap.size > MAX_CONTEXTS) localeMap.remove(localeMap.keys.first())
     }
 
     @Synchronized
@@ -77,8 +108,22 @@ class PersonalDictionary {
         val clean = normalize(word) ?: return
         val loc = locale.lowercase()
         val key = clean.lowercase()
-        if (wordsByLocale[loc]?.remove(key) != null) correctionTries.remove(loc)
-        bigramsByLocale[loc]?.values?.forEach { it.remove(key) }
+        if (wordsByLocale[loc]?.remove(key) != null) {
+            removedData = true
+            if (indexChars > MAX_INDEX_CHARS) correctionTries.clear() else correctionTries[loc]?.removeWord(key)
+            indexChars -= indexCost(key)
+        }
+        invalidateWords()
+        bigramsByLocale[loc]?.let { history ->
+            history.remove(key)
+            val it = history.entries.iterator()
+            while (it.hasNext()) {
+                val entry = it.next()
+                if (key in entry.value) {
+                    if (entry.value.size == 1) it.remove() else entry.setValue(entry.value - key)
+                }
+            }
+        }
         if (suppressSystemSuggestion) {
             blockedByLocale.getOrPut(loc) { HashSet() }.add(key)
         }
@@ -106,10 +151,22 @@ class PersonalDictionary {
     @Synchronized
     internal fun correctionTrie(locale: String): TextWordlistDict? {
         val words = wordsByLocale[locale] ?: return null
-        if (words.isEmpty()) return null
-        return correctionTries.getOrPut(locale) {
-            TextWordlistDict.fromFrequencies(words.mapValues { COMMON_WORD_FREQUENCY }, locale, "personal")
+        correctionTries[locale]?.let { return it }
+        // Keep oversized legacy entries editable but never expand them into trie nodes.
+        var remaining = MAX_INDEX_CHARS
+        if (indexChars > MAX_INDEX_CHARS) {
+            val other = if (locale == "ru") "en" else "ru"
+            val reserved = wordsByLocale[other]?.keys?.sumOf(::indexCost) ?: 0
+            remaining -= minOf(reserved, MAX_INDEX_CHARS / 2)
         }
+        val keys = words.keys.filter {
+            val cost = indexCost(it)
+            if (cost == 0 || cost > remaining) false
+            else { remaining -= cost; true }
+        }
+        if (keys.isEmpty()) return null
+        return TextWordlistDict.fromFrequencies(keys.associateWith { COMMON_WORD_FREQUENCY }, locale, "personal")
+            .also { correctionTries[locale] = it }
     }
 
     @Synchronized
@@ -124,11 +181,18 @@ class PersonalDictionary {
             ?: emptyList()
     }
 
-    @Synchronized
     fun allWords(): List<PersonalWordEntry> {
-        return wordsByLocale.values
-            .flatMap { it.values }
-            .sortedWith(compareBy<PersonalWordEntry> { it.locale }.thenByDescending { it.frequency }.thenBy { it.word })
+        val (version, snapshot) = synchronized(this) {
+            sortedWords?.let { return it }
+            revision to wordsByLocale.values.flatMap { it.values }
+        }
+        val ordered = snapshot.sortedWith(
+            compareBy<PersonalWordEntry> { it.locale }.thenByDescending { it.frequency }.thenBy { it.word },
+        )
+        synchronized(this) {
+            if (revision == version) sortedWords = ordered
+        }
+        return ordered
     }
 
     @Synchronized
@@ -145,6 +209,9 @@ class PersonalDictionary {
 
     @Synchronized
     fun clearAll() {
+        invalidateWords()
+        indexChars = 0
+        droppedPairs = 0
         correctionTries.clear()
         wordsByLocale.clear()
         blockedByLocale.clear()
@@ -152,12 +219,37 @@ class PersonalDictionary {
     }
 
     @Synchronized
-    fun exportJson(): String {
+    fun clearHistory() {
+        removedData = true
+        droppedPairs = 0
+        bigramsByLocale.clear()
+    }
+
+    @Synchronized
+    internal fun copyForEdit() = PersonalDictionary().also { copy ->
+        wordsByLocale.forEach { (key, value) -> copy.wordsByLocale[key] = LinkedHashMap(value) }
+        blockedByLocale.forEach { (key, value) -> copy.blockedByLocale[key] = HashSet(value) }
+        bigramsByLocale.forEach { (key, value) -> copy.bigramsByLocale[key] = LinkedHashMap(value) }
+        copy.indexChars = indexChars
+        copy.sortedWords = sortedWords
+    }
+
+    fun exportJson(): String = exportObject().toString()
+
+    internal fun exportObject(includeWords: Boolean = true, includeHistory: Boolean = true): JSONObject {
+        // Followers are replaced on write. Build the large JSON tree outside the typing lock.
+        val words = if (includeWords) allWords() else emptyList()
+        val (blocked, history) = synchronized(this) {
+            Pair(
+                if (includeWords) blockedByLocale.mapValues { it.value.toList() } else emptyMap(),
+                if (includeHistory) bigramsByLocale.mapValues { LinkedHashMap(it.value) } else emptyMap(),
+            )
+        }
         val root = JSONObject()
         root.put("schemaVersion", SCHEMA_VERSION)
 
         val wordsArr = JSONArray()
-        for (entry in allWords()) {
+        for (entry in words) {
             wordsArr.put(
                 JSONObject()
                     .put("word", entry.word)
@@ -169,7 +261,7 @@ class PersonalDictionary {
         root.put("words", wordsArr)
 
         val blockedObj = JSONObject()
-        for ((loc, set) in blockedByLocale) {
+        for ((loc, set) in blocked) {
             if (set.isNotEmpty()) {
                 val arr = JSONArray()
                 set.sorted().forEach { arr.put(it) }
@@ -179,7 +271,7 @@ class PersonalDictionary {
         root.put("blocked", blockedObj)
 
         val bigramsObj = JSONObject()
-        for ((loc, map) in bigramsByLocale) {
+        for ((loc, map) in history) {
             val locObj = JSONObject()
             for ((prev, followers) in map) {
                 val fObj = JSONObject()
@@ -191,16 +283,19 @@ class PersonalDictionary {
             bigramsObj.put(loc, locObj)
         }
         root.put("bigrams", bigramsObj)
-        return root.toString(2)
+        return root
     }
 
-    @Synchronized
     fun importJson(jsonText: String, merge: Boolean = true) {
         val parsed = try {
             JSONObject(jsonText)
         } catch (e: Exception) {
             throw AnjiException(AnjiErrorCode.PERSONAL_DICT_BACKUP, "Invalid personal dictionary JSON", e)
         }
+        importObject(parsed, merge)
+    }
+
+    internal fun importObject(parsed: JSONObject, merge: Boolean = false) {
         val version = parsed.optInt("schemaVersion", -1)
         if (version < 1 || version > SCHEMA_VERSION) {
             throw AnjiException(
@@ -211,13 +306,16 @@ class PersonalDictionary {
 
         // Validate fully before mutating live state so originals stay untouched on error.
         val newWords = ArrayList<PersonalWordEntry>()
+        require(parsed.optJSONArray("words") != null)
+        require(!parsed.has("bigrams") || parsed.optJSONObject("bigrams") != null)
+        require(!parsed.has("blocked") || parsed.optJSONObject("blocked") != null)
         val wordsArr = parsed.optJSONArray("words")
         if (wordsArr != null) {
             for (i in 0 until wordsArr.length()) {
-                val item = wordsArr.optJSONObject(i) ?: continue
-                val word = normalize(item.optString("word", "")) ?: continue
+                val item = wordsArr.getJSONObject(i)
+                val word = requireNotNull(normalize(item.getString("word")))
                 val locale = item.optString("locale", "").trim().lowercase()
-                if (locale.isEmpty()) continue
+                require(locale == "ru" || locale == "en")
                 newWords.add(
                     PersonalWordEntry(
                         word = word,
@@ -235,7 +333,7 @@ class PersonalDictionary {
             val keys = blockedObj.keys()
             while (keys.hasNext()) {
                 val loc = keys.next().lowercase()
-                val arr = blockedObj.optJSONArray(loc) ?: continue
+                val arr = blockedObj.getJSONArray(loc)
                 val set = newBlocked.getOrPut(loc) { HashSet() }
                 for (i in 0 until arr.length()) {
                     normalize(arr.optString(i, ""))?.lowercase()?.let { set.add(it) }
@@ -243,54 +341,110 @@ class PersonalDictionary {
             }
         }
 
-        val newBigrams = HashMap<String, HashMap<String, LinkedHashMap<String, Int>>>()
-        val bigramsObj = parsed.optJSONObject("bigrams")
-        if (bigramsObj != null) {
-            val locKeys = bigramsObj.keys()
-            while (locKeys.hasNext()) {
-                val loc = locKeys.next().lowercase()
-                val locObj = bigramsObj.optJSONObject(loc) ?: continue
-                val locMap = newBigrams.getOrPut(loc) { HashMap() }
-                val prevKeys = locObj.keys()
-                while (prevKeys.hasNext()) {
-                    val prev = prevKeys.next().lowercase()
-                    val fObj = locObj.optJSONObject(prev) ?: continue
-                    val fMap = locMap.getOrPut(prev) { LinkedHashMap() }
-                    val nextKeys = fObj.keys()
-                    while (nextKeys.hasNext()) {
-                        val next = nextKeys.next().lowercase()
-                        val cnt = fObj.optInt(next, 1).coerceAtLeast(1)
-                        fMap[next] = cnt
+        val historySource = parsed.optJSONObject("bigrams")
+        val hist = if (historySource == null) null else boundedHistory(historySource)
+
+        synchronized(this) {
+            if (!merge) clearAll()
+            invalidateWords()
+            for (entry in newWords) {
+                correctionTries.remove(entry.locale)
+                val map = wordsByLocale.getOrPut(entry.locale) { LinkedHashMap() }
+                val key = entry.word.lowercase()
+                val prev = map[key]
+                if (prev == null) indexChars += indexCost(key)
+                map[key] = prev?.copy(frequency = maxOf(prev.frequency, entry.frequency)) ?: entry
+            }
+            for ((loc, set) in newBlocked) blockedByLocale.getOrPut(loc) { HashSet() }.addAll(set)
+            if (hist != null) {
+                droppedPairs = hist.dropped
+                for ((loc, records) in hist.records) {
+                    val history = bigramsByLocale.getOrPut(loc) { LinkedHashMap() }
+                    for ((prev, nextWords) in records) {
+                        val existing = history.remove(prev)
+                        history[prev] = if (existing.isNullOrEmpty()) nextWords else {
+                            val merged = LinkedHashMap(existing)
+                            for ((next, cnt) in nextWords) merged[next] = maxOf(merged[next] ?: 0, cnt)
+                            strongest(merged)
+                        }
+                        if (history.size > MAX_CONTEXTS) history.remove(history.keys.first())
                     }
                 }
             }
         }
+    }
 
-        if (!merge) {
-            clearAll()
-        }
-        for (entry in newWords) {
-            correctionTries.remove(entry.locale)
-            val map = wordsByLocale.getOrPut(entry.locale) { LinkedHashMap() }
-            val key = entry.word.lowercase()
-            val prev = map[key]
-            map[key] = if (prev != null) {
-                prev.copy(frequency = maxOf(prev.frequency, entry.frequency))
-            } else {
-                entry
-            }
-        }
-        for ((loc, set) in newBlocked) {
-            blockedByLocale.getOrPut(loc) { HashSet() }.addAll(set)
-        }
-        for ((loc, locMap) in newBigrams) {
-            val dstLoc = bigramsByLocale.getOrPut(loc) { HashMap() }
-            for ((prev, fMap) in locMap) {
-                val dstPrev = dstLoc.getOrPut(prev) { LinkedHashMap() }
-                for ((next, cnt) in fMap) {
-                    dstPrev[next] = maxOf(dstPrev[next] ?: 0, cnt)
+    private class History {
+        val records = HashMap<String, LinkedHashMap<String, Map<String, Int>>>()
+        var dropped = 0
+    }
+
+    private fun strongest(values: Map<String, Int>): Map<String, Int> =
+        if (values.size <= MAX_BIGRAMS_PER_PREV) values else
+            values.entries.sortedByDescending { it.value }.take(MAX_BIGRAMS_PER_PREV).associate { it.toPair() }
+
+    internal fun droppedPairCount(source: JSONObject) = boundedHistory(source).dropped
+
+    private fun boundedHistory(source: JSONObject): History {
+        val result = History()
+        source.keys().forEach { loc ->
+            require(loc == "ru" || loc == "en")
+            val contexts = source.getJSONObject(loc)
+            val history = LinkedHashMap<String, Map<String, Int>>()
+            // Legacy objects have no reliable time order. Keep frequent contexts first.
+            val ranking = if (contexts.length() <= MAX_CONTEXTS) null else
+                PriorityQueue(compareBy<Pair<String, Long>> { it.second }.thenBy { it.first })
+            result.records[loc] = history
+            contexts.keys().forEach { raw ->
+                val prev = raw.lowercase()
+                val next = contexts.getJSONObject(raw)
+                require(prev.isNotBlank() && prev.none(Char::isWhitespace))
+                val followers = LinkedHashMap<String, Int>()
+                next.keys().forEach { key ->
+                    val word = key.lowercase()
+                    require(word.isNotBlank() && word.none(Char::isWhitespace))
+                    val count = next.get(key)
+                    require(count is Int && count > 0)
+                    if (prev.length in 2..MAX_WORD_LENGTH && word.length in 2..MAX_WORD_LENGTH) {
+                        require(followers.put(word, count) == null)
+                    }
+                }
+                val accepted = strongest(followers)
+                result.dropped += next.length() - accepted.size
+                if (accepted.isNotEmpty()) {
+                    require(history.put(prev, accepted) == null)
+                    ranking?.add(prev to accepted.values.sumOf { it.toLong() })
+                    if (history.size > MAX_CONTEXTS) {
+                        val removed = requireNotNull(ranking).remove().first
+                        result.dropped += history.remove(removed)!!.size
+                    }
                 }
             }
+        }
+        return result
+    }
+
+    internal fun prepareIndex() {
+        correctionTrie("ru")
+        correctionTrie("en")
+    }
+
+    // Only install fully parsed, indexed replacements that are no longer used elsewhere.
+    @Synchronized
+    internal fun install(other: PersonalDictionary, words: Boolean, history: Boolean) {
+        if (words) {
+            invalidateWords()
+            indexChars = other.indexChars
+            wordsByLocale.clear()
+            wordsByLocale.putAll(other.wordsByLocale)
+            correctionTries.clear()
+            correctionTries.putAll(other.correctionTries)
+            blockedByLocale.clear()
+            blockedByLocale.putAll(other.blockedByLocale)
+        }
+        if (history) {
+            clearHistory()
+            bigramsByLocale.putAll(other.bigramsByLocale)
         }
     }
 

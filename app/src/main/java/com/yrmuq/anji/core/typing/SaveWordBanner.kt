@@ -31,8 +31,9 @@ internal object SaveWordBanner {
         if ((start == 0 && before.length >= CONTEXT) || right >= CONTEXT) return null
         if (before.getOrNull(start - 1).isTokenChar()) return null
         if (end == before.length && after.getOrNull(right).isTokenChar()) return null
+        if (TokenGuard.isAddressAtCursor(before.substring(0, end), if (end == before.length) after else "")) return null
         val word = (before.substring(start, end) + after.substring(0, right)).trim('-', '\'')
-        return word.takeIf { it.length >= 2 && it.any(Char::isLetter) }
+        return word.takeIf { it.length in 2..SpatialBeamDecoder.MAX_WORD_LENGTH && it.any(Char::isLetter) }
     }
 
     private fun Char?.isTokenChar() = this != null && (isLetterOrDigit() || this == '_')
@@ -40,7 +41,8 @@ internal object SaveWordBanner {
 
 /** Editor acknowledgements of keyboard edits must not turn a delayed banner into an instant one. */
 internal class SaveWordCursor {
-    private var position = -1
+    var position = -1
+        private set
     private val pending = ArrayDeque<Int>()
 
     fun reset(cursor: Int) {
@@ -64,5 +66,21 @@ internal class SaveWordCursor {
         }
         repeat(index + 1) { pending.removeFirst() }
         return true
+    }
+}
+
+
+internal object TokenGuard {
+    fun startsAddress(separator: Char) = separator.isDigit() || separator in "@#_/:\\"
+
+    fun isAddressAtCursor(before: String, after: String): Boolean {
+        val tail = after.takeWhile { !it.isWhitespace() }.trimEnd('.', ':', '!', '?', '…', ',', ';')
+        return isAddress(before + tail)
+    }
+
+    fun isAddress(before: String): Boolean {
+        val token = before.takeLastWhile { !it.isWhitespace() }
+        return token.any(::startsAddress) ||
+            token.indices.any { i -> token[i] == '.' && i > 0 && token[i - 1].isLetterOrDigit() }
     }
 }

@@ -30,6 +30,7 @@ import com.yrmuq.anji.core.layout.LanguageRegistry
 import com.yrmuq.anji.core.layout.LayoutGeometry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
@@ -81,6 +82,11 @@ internal class EmojiPanel(
     private var recent = emptyList<String>()
     private var bySymbol = emptyMap<String, EmojiEntry>()
     private var query = ""
+    private var searchJob: Job? = null
+    private var matches = emptyList<EmojiEntry>()
+    private lateinit var queryField: TextView
+    private lateinit var emptyResult: TextView
+    private var shortcuts = emptyList<TextView>()
     private val searching get() = keyboard.visibility == VISIBLE
 
     private val pages = object : RecyclerView.Adapter<EmojiGrid>() {
@@ -277,6 +283,7 @@ internal class EmojiPanel(
     }
 
     private fun showCategory(index: Int) {
+        searchJob?.cancel()
         query = ""
         keyboard.visibility = GONE
         results.itemView.visibility = GONE
@@ -314,29 +321,58 @@ internal class EmojiPanel(
         keyboard.visibility = VISIBLE
         keyboard.spaceLanguageLabel = language.displayName
         keyboard.setRows(language.letterRows)
+        bar.removeAllViews()
+        bar.addView(button("‹", context.getString(R.string.cd_back), 28f) { showCategory(category) })
+        queryField = cell("", 14f).apply {
+            hint = context.getString(R.string.emoji_search)
+            setHintTextColor(currentTextColor)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                setColor(this@EmojiPanel.colors.keyNormal)
+            }
+            setOnClickListener { if (query.isNotBlank()) expandResults() }
+        }
+        bar.addView(queryField, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+        val row = scrollRow()
+        emptyResult = cell(context.getString(R.string.emoji_no_results), 12f)
+        row.addView(emptyResult)
+        shortcuts = List(12) { index ->
+            button("", "", 22f) { matches.getOrNull(index)?.let(::choose) }.also { row.addView(it) }
+        }
+        bar.addView(button("×", context.getString(R.string.emoji_clear), 22f) { query = ""; updateSearch() })
         updateSearch()
     }
 
-    private fun updateSearch() {
-        bar.removeAllViews()
-        bar.addView(button("‹", context.getString(R.string.cd_back), 28f) { showCategory(category) })
-        val hint = context.getString(R.string.emoji_search)
-        val field = cell(query.ifEmpty { hint }, 14f)
-        field.background = GradientDrawable().apply {
-            cornerRadius = dp(14).toFloat()
-            setColor(this@EmojiPanel.colors.keyNormal)
+    private fun findMatches(show: (List<EmojiEntry>) -> Unit) {
+        searchJob?.cancel()
+        val needle = query
+        val source = entries
+        searchJob = scope.launch {
+            val hits = withContext(Dispatchers.Default) { EmojiCatalog.search(source, needle) }
+            show(hits)
         }
-        field.setOnClickListener { if (query.isNotBlank()) expandResults() }
-        bar.addView(field, LayoutParams(0, LayoutParams.MATCH_PARENT, if (query.isBlank()) 4f else 0.65f))
-        val row = scrollRow()
-        if (query.isNotBlank()) {
-            val hits = EmojiCatalog.search(entries, query)
-            if (hits.isEmpty()) row.addView(cell(context.getString(R.string.emoji_no_results), 12f))
-            hits.take(12).forEach { entry ->
-                row.addView(button(render(entry.symbol), description(entry), 22f) { choose(entry) })
+    }
+
+    private fun updateSearch() {
+        searchJob?.cancel()
+        queryField.text = query
+        val params = queryField.layoutParams as LayoutParams
+        params.weight = if (query.isBlank()) 4f else 0.65f
+        queryField.layoutParams = params
+        emptyResult.visibility = GONE
+        matches = emptyList()
+        shortcuts.forEach { it.visibility = GONE }
+        if (query.isBlank()) return
+        findMatches { hits ->
+            matches = hits
+            if (hits.isEmpty()) emptyResult.visibility = VISIBLE
+            shortcuts.forEachIndexed { index, button ->
+                val item = hits.getOrNull(index) ?: return@forEachIndexed
+                button.text = render(item.symbol)
+                button.contentDescription = description(item)
+                button.visibility = VISIBLE
             }
         }
-        bar.addView(button("×", context.getString(R.string.emoji_clear), 22f) { query = ""; updateSearch() })
     }
 
     private fun expandResults() {
@@ -347,7 +383,8 @@ internal class EmojiPanel(
         bar.addView(cell(query, 15f).apply { setOnClickListener { beginSearch() } }, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         bar.addView(button("×", context.getString(R.string.emoji_clear), 22f) { showCategory(category) })
         results.itemView.visibility = VISIBLE
-        results.show(EmojiCatalog.search(entries, query), R.string.emoji_no_results)
+        results.show(emptyList(), R.string.emoji_loading)
+        findMatches { results.show(it, R.string.emoji_no_results) }
     }
 
     // Search keys never use the host editor's input connection.

@@ -30,10 +30,11 @@ class BackspaceSwipeController(
      * Updates selection count as the finger moves horizontally.
      * Returns the new character selection count if it changed, or null if unchanged.
      */
-    fun onTouchMove(x: Float): Int? {
+    fun onTouchMove(x: Float, available: (() -> Int)? = null): Int? {
         val dragLeftPx = anchorX - x
         if (!active) {
             if (dragLeftPx < activationSlopPx) return null
+            if (available != null) maxAvailableChars = available().coerceAtLeast(0)
             active = true
         }
         val effectivePx = (dragLeftPx - activationSlopPx).coerceAtLeast(0f)

@@ -81,14 +81,6 @@ class BackspaceSwipeAndDeepSeekTest {
         )
         val plugin = DeepSeekPlugin(configProvider = { cfg })
 
-        val selTarget = plugin.selectTextTarget(selectedText = "world", fullFieldText = "hello world")
-        assertEquals("world", selTarget?.textToProcess)
-        assertTrue(selTarget?.isSelectionOnly == true)
-
-        val fullTarget = plugin.selectTextTarget(selectedText = "", fullFieldText = "hello world")
-        assertEquals("hello world", fullTarget?.textToProcess)
-        assertFalse(fullTarget?.isSelectionOnly == true)
-
         try {
             plugin.execute("secret", preset, isSensitiveField = true)
             throw AssertionError("Expected AnjiException")
@@ -106,7 +98,7 @@ class BackspaceSwipeAndDeepSeekTest {
         )
         assertEquals(
             "Hello!",
-            DeepSeekPlugin.parseCompletionText("""{"choices":[{"message":{"content":"  Hello!  "}}]}"""),
+            DeepSeekPlugin.parseCompletionText("""{"choices":[{"finish_reason":"stop","message":{"content":"  Hello!  "}}]}"""),
         )
     }
 
@@ -138,11 +130,88 @@ class BackspaceSwipeAndDeepSeekTest {
     fun distinguishesInvalidResponses() {
         for ((body, code) in listOf(
             "invalid" to AnjiErrorCode.DEEPSEEK_RESPONSE,
+            """{"choices":[{"message":{"content":"partial"}}]}""" to AnjiErrorCode.DEEPSEEK_INCOMPLETE,
+            """{"choices":[{"finish_reason":null,"message":{"content":"partial"}}]}""" to AnjiErrorCode.DEEPSEEK_INCOMPLETE,
             "{}" to AnjiErrorCode.DEEPSEEK_NO_CHOICES,
             """{"choices":[{}]}""" to AnjiErrorCode.DEEPSEEK_EMPTY,
         )) {
             val failure = runCatching { DeepSeekPlugin.parseCompletionText(body) }.exceptionOrNull()
             assertEquals(code, (failure as AnjiException).errorCode)
         }
+    }
+
+    @Test
+    fun editorSnapshotRequiresCompleteMatchingSelectionAndSurroundingText() {
+        val expected = PluginDocument("one two!", 4, 7)
+        assertEquals(expected, PluginDocument.verified("one two!", 0, 7, 4, "two", "one ", "!"))
+        assertEquals("two", expected.target)
+        assertEquals(PluginDocument("one done!", 8, 8), expected.replacedBy("done"))
+        assertEquals("one", PluginDocument.verified("one", 0, 1, 1, null, "o", "ne")?.target)
+        assertNull(PluginDocument.verified("one two!", 0, 4, 7, null, "one ", "!"))
+        assertNull(PluginDocument.verified("one two!", 0, 4, 7, "two", "one ", "!extra"))
+        assertNull(PluginDocument.verified("two", 4, 0, 3, "two", "", ""))
+        assertNull(PluginDocument.verified("one", 0, 4, 4, null, "one", ""))
+        assertNull(PluginDocument.verified("one", 0, 1, 1, null, null, "ne"))
+    }
+
+    @Test
+    fun incompleteReplyDoesNotReplaceAnyText() {
+        for (reason in listOf("length", "content_filter", "tool_calls")) {
+            val error = runCatching {
+                DeepSeekPlugin.parseCompletionText("""{"choices":[{"finish_reason":"$reason","message":{"content":"partial"}}]}""")
+            }.exceptionOrNull()
+            assertEquals(AnjiErrorCode.DEEPSEEK_INCOMPLETE, (error as AnjiException).errorCode)
+        }
+    }
+
+    @Test
+    fun simpleTapNeverPreparesSelectionAndReturningToZeroCancelsDrag() {
+        val swipe = BackspaceSwipeController()
+        var prepared = 0
+        swipe.onTouchDown(300f)
+        assertNull(swipe.onTouchMove(296f) { ++prepared })
+        assertEquals(0, prepared)
+        assertEquals(1, swipe.onTouchMove(260f) { ++prepared })
+        assertEquals(0, swipe.onTouchMove(300f) { ++prepared })
+        assertEquals(1, prepared)
+        assertEquals(0, swipe.onTouchUp())
+    }
+
+    @Test
+    fun avoidChangesThatCannotBeReadForUndo() {
+        val document = PluginDocument("a".repeat(PluginDocument.LIMIT), 1, 2)
+        assertTrue(document.fits("b"))
+        assertFalse(document.fits("bb"))
+        assertFalse(document.fits("b", removed = 0))
+        assertTrue(runCatching { document.replacedBy("bb") }.isFailure)
+        assertTrue(document.copy(start = 0, end = 0).fits("full replacement"))
+    }
+
+    @Test
+    fun localPermissionFollowsResolvedAddressesRatherThanHostName() {
+        fun needs(url: String, ip: String) = ServerNetwork.needsPermission(url) {
+            listOf(java.net.InetAddress.getByName(ip))
+        }
+        val host = "https://api.example.org/v1"
+        assertTrue(needs(host, "192.168.10.1"))
+        assertFalse(needs(host, "8.8.8.8"))
+        assertTrue(needs(host, "fd12::1"))
+        assertTrue(needs(host, "fe80::1"))
+        assertFalse(needs(host, "127.0.0.1"))
+        assertTrue(ServerNetwork.needsPermission("https://10.1.1.1"))
+        assertTrue(ServerNetwork.needsPermission("https://myserver.local") { error("no lookup") })
+        assertFalse(ServerNetwork.needsPermission(host) { throw java.net.UnknownHostException() })
+        assertFalse(ServerNetwork.needsPermission(host) {
+            listOf("8.8.8.8", "192.168.10.1").map { java.net.InetAddress.getByName(it) }
+        })
+    }
+
+    @Test
+    fun localAccessFollowsDenialRevocationAndReturnFromSettings() {
+        assertEquals(ServerNetwork.Access.REQUEST, ServerNetwork.access(false, false, false))
+        assertEquals(ServerNetwork.Access.REQUEST, ServerNetwork.access(false, true, true))
+        assertEquals(ServerNetwork.Access.OPEN_SETTINGS, ServerNetwork.access(false, true, false))
+        assertEquals(ServerNetwork.Access.GRANTED, ServerNetwork.access(true, true, false))
+        assertEquals(ServerNetwork.Access.REQUEST, ServerNetwork.access(false, false, true))
     }
 }

@@ -27,7 +27,7 @@ data class TrieNode(
 )
 
 /**
- * Common read-only trie interface implemented by both zero-allocation binary AOSP `.dict`
+ * Common read-only trie interface implemented by both binary AOSP `.dict`
  * files and imported plain-text / `.combined` wordlists.
  */
 interface TrieDictionary {
@@ -40,7 +40,7 @@ interface TrieDictionary {
 }
 
 /**
- * Native zero-allocation reader for AOSP LatinIME / HeliBoard binary `.dict` format (version 2 / 201 / 202).
+ * Native reader for AOSP LatinIME / HeliBoard binary `.dict` format (version 2 / 201 / 202).
  * Traverses PTNode arrays directly on the raw byte array without inflating millions of strings into RAM.
  */
 class AospBinaryDict private constructor(
@@ -459,16 +459,62 @@ class AospBinaryDict private constructor(
  */
 class TextWordlistDict private constructor(
     override val metadata: DictMetadata,
-    private val groups: List<List<TrieNode>>,
-    private val wordFreqs: Map<String, Int>,
+    private val groups: MutableList<List<TrieNode>>,
+    private val wordFreqs: MutableMap<String, Int>,
     private val bigrams: Map<String, List<Pair<String, Int>>>,
 ) : TrieDictionary {
 
     override val rootRef: Int = 0
 
+    // Append only the changed path and keep published child lists immutable.
+    @Synchronized
+    internal fun addWord(word: String, frequency: Int) {
+        wordFreqs[word] = frequency
+        var group = 0
+        for ((i, ch) in word.withIndex()) {
+            val nodes = groups[group]
+            val idx = nodes.indexOfFirst { it.text[0] == ch }
+            val old = nodes.getOrNull(idx) ?: TrieNode(ch.toString(), -1, -1, false, -1)
+            val updated = when {
+                i == word.lastIndex -> old.copy(frequency = frequency)
+                old.childRef < 0 -> old.copy(childRef = groups.size).also { groups.add(emptyList()) }
+                else -> old
+            }
+            if (updated !== old) {
+                groups[group] = nodes.toMutableList().apply { if (idx < 0) add(updated) else set(idx, updated) }
+            }
+            group = updated.childRef
+        }
+    }
+
+    // Existing readers may still hold a child reference, so never reuse detached groups.
+    @Synchronized
+    internal fun removeWord(word: String) {
+        if (wordFreqs.remove(word) == null) return
+        val path = IntArray(word.length)
+        var group = rootRef
+        for ((i, ch) in word.withIndex()) {
+            path[i] = group
+            group = groups[group].first { it.text[0] == ch }.childRef
+        }
+        for (i in word.indices.reversed()) {
+            group = path[i]
+            val children = groups[group].toMutableList()
+            val index = children.indexOfFirst { it.text[0] == word[i] }
+            val old = children[index]
+            val updated = if (i == word.lastIndex) old.copy(frequency = -1) else old.copy(childRef = -1)
+            if (updated.frequency >= 0 || updated.childRef >= 0) children[index] = updated
+            else children.removeAt(index)
+            groups[group] = children.ifEmpty { emptyList() }
+            if (children.isNotEmpty()) break
+        }
+    }
+
+    @Synchronized
     override fun readChildren(groupRef: Int): List<TrieNode> =
         if (groupRef in groups.indices) groups[groupRef] else emptyList()
 
+    @Synchronized
     override fun lookupFrequency(word: String): Int =
         wordFreqs[word] ?: wordFreqs[word.lowercase()] ?: 0
 
@@ -557,23 +603,32 @@ class TextWordlistDict private constructor(
             sourceName: String,
             bigrams: Map<String, List<Pair<String, Int>>> = emptyMap(),
         ): TextWordlistDict {
-            // Build iteratively so even a long imported entry cannot exhaust the stack.
-            val groups = arrayListOf(LinkedHashMap<Char, TrieNode>())
+            // Most groups contain a single letter. Allocate a lookup map only for broad branches.
+            val groups = arrayListOf<MutableList<TrieNode>>(ArrayList(1))
+            val wide = hashMapOf<Int, MutableMap<Char, Int>>()
+            val labels = hashMapOf<Char, String>()
             for ((word, freq) in wordFreqs) {
                 var group = 0
                 for ((i, ch) in word.withIndex()) {
                     val nodes = groups[group]
-                    var node = nodes.getOrPut(ch) { TrieNode(ch.toString(), -1, -1, false, -1) }
-                    if (i == word.lastIndex) {
-                        nodes[ch] = node.copy(frequency = freq)
-                    } else {
-                        if (node.childRef < 0) {
-                            node = node.copy(childRef = groups.size)
-                            nodes[ch] = node
-                            groups.add(LinkedHashMap())
-                        }
-                        group = node.childRef
+                    val lookup = if (nodes.size < 12) null else wide.getOrPut(group) {
+                        nodes.indices.associateByTo(hashMapOf()) { nodes[it].text[0] }
                     }
+                    val index = if (lookup != null) lookup[ch] ?: -1 else nodes.indexOfFirst { it.text[0] == ch }
+                    val old = nodes.getOrNull(index)
+                    val frequency = if (i == word.lastIndex) freq else old?.frequency ?: -1
+                    var child = old?.childRef ?: -1
+                    if (i != word.lastIndex && child < 0) {
+                        child = groups.size
+                        groups.add(ArrayList(1))
+                    }
+                    if (old == null) {
+                        lookup?.put(ch, nodes.size)
+                        nodes.add(TrieNode(labels.getOrPut(ch) { ch.toString() }, frequency, child, false, -1))
+                    } else if (old.childRef != child || old.frequency != frequency) {
+                        nodes[index] = old.copy(frequency = frequency, childRef = child)
+                    }
+                    group = child
                 }
             }
 
@@ -585,8 +640,8 @@ class TextWordlistDict private constructor(
                     wordCountHint = wordFreqs.size,
                     sourceName = sourceName,
                 ),
-                groups = groups.map { it.values.toList() },
-                wordFreqs = wordFreqs,
+                groups = ArrayList<List<TrieNode>>(groups),
+                wordFreqs = wordFreqs.toMutableMap(),
                 bigrams = bigrams,
             )
         }

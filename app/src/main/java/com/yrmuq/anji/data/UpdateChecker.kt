@@ -6,6 +6,7 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 sealed interface UpdateCheckResult {
+    data object Unavailable : UpdateCheckResult
     data object UpToDate : UpdateCheckResult
     data class UpdateAvailable(
         val latestVersion: String,
@@ -15,7 +16,7 @@ sealed interface UpdateCheckResult {
 
 /**
  * Checks whether a newer published GitHub release exists for yrmuq/anji.
- * Stays silent (UpToDate) when offline or when no newer published release exists.
+ * Only a successful comparison can confirm the installed version.
  */
 object UpdateChecker {
     const val RELEASES_PAGE_URL = "https://github.com/yrmuq/anji/releases"
@@ -28,7 +29,21 @@ object UpdateChecker {
             .build()
     }
 
+    private var cached: Pair<String, UpdateCheckResult>? = null
+    private var validUntil = 0L
+
+    @Synchronized
     fun checkLatestRelease(currentVersion: String): UpdateCheckResult {
+        cached?.let { (version, result) ->
+            if (version == currentVersion && System.nanoTime() < validUntil) return result
+        }
+        val result = fetch(currentVersion)
+        cached = currentVersion to result
+        validUntil = System.nanoTime() + TimeUnit.MINUTES.toNanos(if (result == UpdateCheckResult.Unavailable) 1 else 15)
+        return result
+    }
+
+    private fun fetch(currentVersion: String): UpdateCheckResult {
         return try {
             val request = Request.Builder()
                 .url(LATEST_RELEASE_API_URL)
@@ -37,25 +52,24 @@ object UpdateChecker {
                 .get()
                 .build()
             client.newCall(request).execute().use { resp ->
-                if (!resp.isSuccessful) return UpdateCheckResult.UpToDate
+                if (!resp.isSuccessful) return UpdateCheckResult.Unavailable
                 val body = resp.body?.string().orEmpty()
-                if (body.isBlank()) return UpdateCheckResult.UpToDate
+                if (body.isBlank()) return UpdateCheckResult.Unavailable
                 val json = JSONObject(body)
-                if (json.optBoolean("draft", false)) return UpdateCheckResult.UpToDate
+                if (json.optBoolean("draft", false)) return UpdateCheckResult.Unavailable
                 val tag = json.optString("tag_name", "").trim()
-                if (tag.isEmpty()) return UpdateCheckResult.UpToDate
+                if (parseSemVer(tag) == null || parseSemVer(currentVersion) == null) return UpdateCheckResult.Unavailable
                 if (isRemoteNewer(currentVersion, tag)) {
-                    val htmlUrl = json.optString("html_url", "").ifBlank { RELEASES_PAGE_URL }
                     UpdateCheckResult.UpdateAvailable(
                         latestVersion = normalizeVersion(tag),
-                        releasesUrl = htmlUrl,
+                        releasesUrl = RELEASES_PAGE_URL,
                     )
                 } else {
                     UpdateCheckResult.UpToDate
                 }
             }
         } catch (_: Exception) {
-            UpdateCheckResult.UpToDate
+            UpdateCheckResult.Unavailable
         }
     }
 
@@ -76,8 +90,10 @@ object UpdateChecker {
         if (rem.minor != cur.minor) return rem.minor > cur.minor
         if (rem.patch != cur.patch) return rem.patch > cur.patch
 
-        // Stable release is newer than a pre-release of the same X.Y.Z
-        if (cur.preRelease != null && rem.preRelease == null) return true
+        // A dev build is based on the already published X.Y.Z.
+        if (cur.preRelease != null && rem.preRelease == null) {
+            return cur.preRelease.substringBefore('.') != "dev"
+        }
         if (cur.preRelease == null && rem.preRelease != null) return false
         if (cur.preRelease == null && rem.preRelease == null) return false
 
@@ -97,10 +113,12 @@ object UpdateChecker {
         val core = clean.substringBefore('-')
         val pre = if ('-' in clean) clean.substringAfter('-') else null
         val parts = core.split('.')
-        val major = parts.getOrNull(0)?.toIntOrNull() ?: return null
-        val minor = parts.getOrNull(1)?.toIntOrNull() ?: 0
-        val patch = parts.getOrNull(2)?.toIntOrNull() ?: 0
-        return SemVer(major, minor, patch, pre?.takeIf { it.isNotBlank() })
+        if (parts.size != 3 || parts.any { part -> part.any { it !in '0'..'9' } }) return null
+        if (pre != null && pre.split('.').any { it.isBlank() }) return null
+        val major = parts[0].toIntOrNull() ?: return null
+        val minor = parts[1].toIntOrNull() ?: return null
+        val patch = parts[2].toIntOrNull() ?: return null
+        return SemVer(major, minor, patch, pre)
     }
 
     private fun comparePreRelease(a: String, b: String): Int {
