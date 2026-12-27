@@ -1321,6 +1321,8 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         mainHandler.postDelayed(task, SAVE_BANNER_DELAY_MS)
     }
 
+    private fun KeyboardPalette.stripTextColor(): Int = if (isNightModeActive()) keyAccent else keyText
+
     private fun renderSuggestionBar() {
         if (!::suggestionSlotsContainer.isInitialized) return
         val palette = resolvePalette()
@@ -1337,7 +1339,8 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             }
         }
 
-        val bannerKey = "${undoPlugin != null}|${saveWord.orEmpty()}|${palette.background}"
+        val stripText = palette.stripTextColor()
+        val bannerKey = "${undoPlugin != null}|${saveWord.orEmpty()}|${palette.keyAction}|$stripText|${palette.keyText}"
         if (bannerKey == lastRenderedBannerKey) return
         lastRenderedBannerKey = bannerKey
 
@@ -1364,7 +1367,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                 makeActionChip(
                     label = "+ $saveWord",
                     bgColor = palette.keyAction,
-                    textColor = palette.keyAccent,
+                    textColor = stripText,
                 ) {
                     personalDictionary.addExplicit(saveWord, activePack.code)
                     offerSaveWord = null
@@ -1389,7 +1392,8 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             gravity = Gravity.CENTER
             typeface = Typeface.DEFAULT_BOLD
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setTextColor(palette.keyAccent)
+            setTextColor(palette.stripTextColor())
+            includeFontPadding = false
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -1408,7 +1412,8 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(textColor)
-            setPadding((14 * d).toInt(), (4 * d).toInt(), (14 * d).toInt(), (4 * d).toInt())
+            includeFontPadding = false
+            setPadding((14 * d).toInt(), 0, (14 * d).toInt(), 0)
             background = GradientDrawable().apply {
                 setColor(bgColor)
                 cornerRadius = 8f * d

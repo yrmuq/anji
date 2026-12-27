@@ -100,10 +100,30 @@ def scroll_to(text):
     raise AssertionError('Missing ' + text)
 
 
+def capture_keyboard_strip(theme):
+    # Tap a nonsense word on the Pixel 6 keyboard, then capture the count before release.
+    shell('input tap 350 1745; input tap 732 1745; input tap 350 1745; input tap 732 1745')
+    time.sleep(1)
+    capture('save-word-' + theme)
+    with sp.Popen(['adb', 'shell', 'input swipe 1000 2050 100 2050 1600']) as swipe:
+        time.sleep(0.9)
+        capture('delete-count-' + theme)
+        assert swipe.wait(timeout=10) == 0
+
+
 def exercise_data(theme):
     ru = theme == 'russian-large'
     start()
     button = scroll_to('Экспорт' if ru else 'Export')
+    if ru:
+        shell('input swipe 450 1400 450 550 350')
+        time.sleep(0.5)
+        tree = screen()
+        button = label(tree, 'Экспорт')
+        badge = next(n for n in tree.iter()
+                     if n.get('content-desc') in ('Последняя версия', 'Доступно обновление'))
+        left, top, right, bottom = map(int, re.findall(r'\d+', badge.get('bounds')))
+        assert right - left == bottom - top > 0, 'Clipped version badge'
     capture('data-' + theme)
     tap(button)
     tree = screen()
@@ -240,6 +260,7 @@ def exercise():
         assert shell('settings get secure default_input_method') == ime
         assert 'mInputShown=true' in state or 'mIsInputViewShown=true' in state
         capture('screenshot-'+theme)
+        capture_keyboard_strip(theme)
         shell('input keyevent BACK')
         exercise_data(theme)
     shell('settings put system font_scale 1.3')

@@ -1125,14 +1125,20 @@ class SettingsActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(2), 0, dp(2))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
         }
         versionRow.addView(TextView(this).apply {
             text = versionSpan
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
             setTextColor(palette.muted)
+            // Let the version wrap while reserving the badge's full width.
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f,
             ).apply { marginEnd = dp(8) }
         })
         val badge = AnjiVersionBadgeView(
