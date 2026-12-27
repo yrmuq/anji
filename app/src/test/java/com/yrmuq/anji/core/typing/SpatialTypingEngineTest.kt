@@ -129,6 +129,45 @@ class SpatialTypingEngineTest {
     }
 
     @Test
+    fun recognizesAdjacentSwapsAcrossBundledDictionarySegments() {
+        for ((loc, words) in listOf(
+            "ru" to listOf("единственное", "клавиатура", "подтверждение"),
+            "en" to listOf("keyboard", "dictionary"),
+        )) {
+            val dict = AospBinaryDict.fromFile(assetFile("main_$loc.dict"), fallbackLocale = loc)
+            val geom = if (loc == "ru") ruGeometry() else enGeometry()
+            val personal = PersonalDictionary()
+            for (word in words) {
+                for (i in 0 until word.lastIndex) {
+                    if (word[i] == word[i + 1]) continue
+                    val typo = word.replaceRange(i, i + 2, "${word[i + 1]}${word[i]}")
+                    val result = decoder.decode(typo.map { tapFor(geom, it) }, typo, loc, geom,
+                        AdaptiveTouchProfile(), dict, personal, null)
+                    assertEquals(typo, word, result.autocorrectWord)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun adjacentSwapsPreserveCaseAndRespectKnownSavedAndBlockedWords() {
+        val ru = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
+        val geom = ruGeometry()
+        val personal = PersonalDictionary()
+        fun predict(word: String) = decoder.decode(word.map { tapFor(geom, it.lowercaseChar(), dxRatio = 0.18f) },
+            word, "ru", geom, AdaptiveTouchProfile(), ru, personal, null)
+        assertEquals("Единственное", predict("Едиснтвенное").autocorrectWord)
+        assertNull(predict("единственное").autocorrectWord)
+        assertNull(predict("кот").autocorrectWord)
+        assertNull(predict("кто").autocorrectWord)
+        personal.addExplicit("едиснтвенное", "ru")
+        assertNull(predict("едиснтвенное").autocorrectWord)
+        personal.clearAll()
+        personal.removeOrBlock("единственное", "ru")
+        assertTrue(predict("едиснтвенное").suggestions.none { it.word == "единственное" })
+    }
+
+    @Test
     fun recoversRussianWordFromAdjacentKeyMissAndTransposition() {
         val ruDict = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
         val geom = ruGeometry()

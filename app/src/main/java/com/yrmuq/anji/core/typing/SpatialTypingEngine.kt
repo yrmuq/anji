@@ -287,7 +287,6 @@ class SpatialBeamDecoder {
         val spatialCost: Double,
         val editsUsed: Int,
         val terminalFreq: Int,
-        val pendingTransposedTap: Int = -1,
     )
 
     companion object {
@@ -517,6 +516,26 @@ class SpatialBeamDecoder {
             }
         }
 
+        // Check a single exact swap independently of how the dictionary groups letters into nodes.
+        if (unknownLiteral != null && unknownLiteral.length == totalTaps && totalTaps >= 2) {
+            val typed = CharArray(totalTaps) { unknownLiteral[it].lowercaseChar() }
+            val cost = TRANSPOSITION_COST + touches.indices.sumOf { i ->
+                charTapCost(typed[i], i, touches, adjustedTaps, geometry)
+            }
+            for (i in 0 until typed.lastIndex) {
+                val a = typed[i]
+                val b = typed[i + 1]
+                if (a == b || !a.isLetter() || !b.isLetter()) continue
+                typed[i] = b
+                typed[i + 1] = a
+                val swapped = typed.concatToString()
+                typed[i] = a
+                typed[i + 1] = b
+                val freq = dictionary.lookupFrequency(swapped)
+                if (freq > 0) recordCandidate(swapped, freq, cost)
+            }
+        }
+
         // Expand beam step-by-step across trie depths within strict +2 ceiling (extra room for internal hyphens/apostrophes)
         val maxSteps = totalTaps + MAX_LENGTH_DELTA + 2
         for (step in 0 until maxSteps) {
@@ -614,8 +633,8 @@ class SpatialBeamDecoder {
                             )
                         }
 
-                        // Transposition: match edgeChar against tapIdx + 1, immediately resolving tapIdx
-                        if (state.pendingTransposedTap == -1 && state.editsUsed < maxAllowedEdits && tapIdx + 1 < totalTaps) {
+                        // Keep approximate swaps for words with other missed or misplaced taps.
+                        if (state.editsUsed < maxAllowedEdits && tapIdx + 1 < totalTaps) {
                             val swapDist = charTapCost(edgeChar, tapIdx + 1, touches, adjustedTaps, geometry)
                             if (swapDist < 1.8) {
                                 val swapCost = state.spatialCost + swapDist + TRANSPOSITION_COST
