@@ -216,6 +216,21 @@ class AnjiBackupTest {
     }
 
     @Test
+    fun wordOrderDoesNotAuthorizeDroppingDuplicatesOrChangingValues() {
+        val raw = JSONObject(backup(setOf(BackupSection.DICTIONARY)).decodeToString())
+        val words = raw.getJSONObject("sections").getJSONObject("dictionary").getJSONArray("words")
+        val entry = JSONObject().put("word", "moonlight").put("frequency", 0)
+            .put("locale", "en").put("addedAtMs", 2L)
+        words.put(entry)
+        assertTrue(runCatching { AnjiBackup.readAvailable(raw.toString().byteInputStream()) }.isFailure)
+        entry.put("frequency", 1)
+        assertEquals(2, AnjiBackup.readAvailable(raw.toString().byteInputStream())
+            .dictionaryFor(PersonalDictionary(), setOf(BackupSection.DICTIONARY)).allWords().size)
+        words.put(entry)
+        assertTrue(runCatching { AnjiBackup.readAvailable(raw.toString().byteInputStream()) }.isFailure)
+    }
+
+    @Test
     fun oversizedLegacyDictionaryCanMoveWithoutLosingUnindexedWords() {
         val sections = setOf(BackupSection.DICTIONARY)
         val raw = JSONObject(backup(sections).decodeToString())

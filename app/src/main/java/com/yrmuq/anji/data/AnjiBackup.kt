@@ -226,9 +226,26 @@ internal class AnjiBackup(
             require(settings.deepSeek.presets.distinctBy { it.id }.size == settings.deepSeek.presets.size)
             val rules = settings.wordReplacements
             require(rules.distinctBy { it.id }.size == rules.size)
-            val dictionary = data.optJSONObject(BackupSection.DICTIONARY.key)?.let {
-                val parsed = PersonalDictionary().apply { importObject(it) }
-                parsed.exportObject()
+            val dictionary = data.optJSONObject(BackupSection.DICTIONARY.key)?.let { original ->
+                val parsed = PersonalDictionary().apply { importObject(original) }
+                val normalized = parsed.exportObject()
+                val words = original.getJSONArray("words")
+                val ordered = normalized.getJSONArray("words")
+                // Sorting words for display must not invalidate an otherwise lossless backup.
+                if (!sameValues(words, ordered)) {
+                    require(words.length() == ordered.length())
+                    val remaining = HashMap<Pair<String, String>, JSONObject>()
+                    for (i in 0 until words.length()) {
+                        val word = words.getJSONObject(i)
+                        remaining[word.getString("locale") to word.getString("word")] = word
+                    }
+                    for (i in 0 until ordered.length()) {
+                        val word = ordered.getJSONObject(i)
+                        val key = word.getString("locale") to word.getString("word")
+                        require(sameValues(remaining.remove(key), word))
+                    }
+                }
+                normalized.put("words", words)
             }
             val history = data.optJSONObject(BackupSection.HISTORY.key)
             val dropped = if (history == null) 0 else PersonalDictionary().droppedPairCount(history)
