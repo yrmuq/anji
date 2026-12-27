@@ -608,8 +608,12 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             .firstOrNull { it.language() == language } ?: return
         // Some keyboards are allowed to switch only between explicitly enabled subtypes.
         runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) switchInputMethod(ime.id, subtype)
-            else manager.setCurrentInputMethodSubtype(subtype)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                switchInputMethod(ime.id, subtype)
+            } else {
+                val token = window?.window?.attributes?.token ?: return
+                manager.setInputMethodAndSubtype(token, ime.id, subtype)
+            }
         }
     }
 

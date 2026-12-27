@@ -100,11 +100,12 @@ def scroll_to(text):
     raise AssertionError('Missing ' + text)
 
 
-def capture_keyboard_strip(theme):
-    def typed():
-        return next(n.get('text', '').casefold() for n in screen().iter()
-                    if n.get('class') == 'android.widget.EditText')
+def typed():
+    return next(n.get('text', '').casefold() for n in screen().iter()
+                if n.get('class') == 'android.widget.EditText')
 
+
+def capture_keyboard_strip(theme):
     # Tap a nonsense word on the Pixel 6 keyboard, then capture the count before release.
     shell('input tap 350 1745; input tap 732 1745; input tap 350 1745; input tap 732 1745')
     time.sleep(0.1)
@@ -150,7 +151,9 @@ def capture_save_scenarios():
     # Type "првиет", commit "привет", then remove the separator and undo.
     typo = [(445, 1890), (540, 1890), (250, 1890), (540, 2040), (445, 1745), (627, 2040)]
     type_keys(typo + [space], 'corrected')
+    assert typed().endswith('. привет '), 'Autocorrection or its trailing space was lost'
     type_keys([backspace, backspace], 'undo')
+    assert typed().endswith('. првиет'), 'Backspace did not restore the typed spelling'
     type_keys([(168, 405)], 'inside-word')
 
 
