@@ -103,12 +103,39 @@ def scroll_to(text):
 def capture_keyboard_strip(theme):
     # Tap a nonsense word on the Pixel 6 keyboard, then capture the count before release.
     shell('input tap 350 1745; input tap 732 1745; input tap 350 1745; input tap 732 1745')
-    time.sleep(1)
+    time.sleep(0.1)
+    if theme == 'light':
+        capture('save-typing')
+    time.sleep(0.9)
     capture('save-word-' + theme)
     with sp.Popen(['adb', 'shell', 'input swipe 1000 2050 100 2050 1600']) as swipe:
         time.sleep(0.9)
         capture('delete-count-' + theme)
         assert swipe.wait(timeout=10) == 0
+    if theme == 'light':
+        capture_save_scenarios()
+
+
+def capture_save_scenarios():
+    # Use the actual keyboard so Android sends the same cursor updates as during typing.
+    def type_keys(keys, name, pause=0.2):
+        shell('; '.join(f'input tap {x} {y}' for x, y in keys))
+        time.sleep(pause)
+        capture('save-' + name)
+
+    space, backspace = (530, 2180), (1000, 2050)
+    k, sh = (350, 1745), (732, 1745)
+    type_keys([k, sh, k, sh, space], 'space')
+    type_keys([backspace, (855, 2180), space], 'punctuation')
+    type_keys([k, backspace], 'deleting', 0.1)
+    time.sleep(0.6)
+    capture('save-after-deletion')
+    type_keys([k, (168, 405)], 'inside-word')
+    shell('input keyevent KEYCODE_MOVE_END; input tap 1000 2050')
+    # Type "првиет", commit "привет", then remove the separator and undo.
+    typo = [(445, 1890), (540, 1890), (250, 1890), (540, 2040), (445, 1745), (627, 2040)]
+    type_keys(typo + [space], 'corrected')
+    type_keys([backspace, backspace], 'undo')
 
 
 def exercise_data(theme):
