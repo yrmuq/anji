@@ -31,6 +31,7 @@
 
 ## External Compatibility Constraints
 
+- Keep the required `check` status bound to the reserved version commit. A successful dispatched job alone did not satisfy main protection. Verify the first release after activation against the rule history without a bypass.
 - Keep R8 code optimization and resource shrinking (`isMinifyEnabled = true`, `isShrinkResources = true`, `app/proguard-rules.pro`) enabled identically on both `release` and `dev` builds (`dev` inherits from `release`) so dev drafts match release performance and behavior 1:1.
 - Build unsigned dev and release APKs in Gradle. Only the isolated signing job receives the key for its channel so tests cannot read either key and dev cannot inherit release signing.
 - Keep the permanent Android signing keys unchanged so in-place upgrades preserve user data and personal dictionaries (`anji-dev` SHA-256 `d042c18c811b9da2bec2858382d51202e1274f2b43f3ec2a92315d17f292d222`, `anji-release` SHA-256 `7f122d4a963cf134f31a0361f86148c3b2f9555ce0caead96e72923a539fce71`).

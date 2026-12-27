@@ -1,6 +1,7 @@
 # Module Map
 
 - `.github/project.yml` and `.github/workflows/` — Android app inputs and callers for shared APK checks, isolated signing, dev draft, stable release, recovery, Trivy and synchronization.
+- `.github/workflows/version.yml` — calls the shared version verifier and isolated commit status reporter when the publisher dispatches a reserved version.
 - `.github/scripts/device.py` — emulator upgrade data, keyboard, settings and file transfer checks, theme captures and Russian large-text smoke test. `.github/scripts/check-infra.sh` checks resource and error catalog parity.
 - `app/src/dev/res/` — localized development labels for the launcher, keyboard and input languages.
 - `app/build.gradle.kts` and `app/proguard-rules.pro` — unsigned `release` and `dev` APKs with the same R8 minification and resource shrinking.
