@@ -475,11 +475,6 @@ class TextWordlistDict private constructor(
     override fun predictNextWords(prevWord: String, limit: Int): List<Pair<String, Int>> =
         bigrams[prevWord.lowercase()]?.take(limit) ?: emptyList()
 
-    private class MutableNode(val ch: Char) {
-        var freq: Int = -1
-        val children = LinkedHashMap<Char, MutableNode>()
-    }
-
     companion object {
         fun parse(
             input: InputStream,
@@ -550,52 +545,49 @@ class TextWordlistDict private constructor(
                 throw AnjiException(AnjiErrorCode.DICT_TEXT_PARSE, "Wordlist $sourceName contains no words")
             }
 
-            val root = MutableNode('\u0000')
-            for ((word, freq) in wordFreqs) {
-                var cur = root
-                for (ch in word) {
-                    cur = cur.children.getOrPut(ch) { MutableNode(ch) }
-                }
-                cur.freq = maxOf(cur.freq, freq)
-            }
-
-            val groups = ArrayList<List<TrieNode>>()
-            fun flatten(node: MutableNode): Int {
-                val myIndex = groups.size
-                groups.add(emptyList())
-                val list = ArrayList<TrieNode>(node.children.size)
-                for ((ch, child) in node.children) {
-                    val childGroup = if (child.children.isNotEmpty()) flatten(child) else -1
-                    list.add(
-                        TrieNode(
-                            text = ch.toString(),
-                            frequency = child.freq,
-                            childRef = childGroup,
-                            hasBigrams = false,
-                            nodeRef = -1,
-                        )
-                    )
-                }
-                groups[myIndex] = list
-                return myIndex
-            }
-            flatten(root)
-
             val sortedBigrams = bigramMap.mapValues { (_, list) ->
                 list.sortedByDescending { it.second }.distinctBy { it.first.lowercase() }
+            }
+            return fromFrequencies(wordFreqs, detectedLocale, sourceName, sortedBigrams)
+        }
+
+        internal fun fromFrequencies(
+            wordFreqs: Map<String, Int>,
+            locale: String,
+            sourceName: String,
+            bigrams: Map<String, List<Pair<String, Int>>> = emptyMap(),
+        ): TextWordlistDict {
+            // Build iteratively so even a long imported entry cannot exhaust the stack.
+            val groups = arrayListOf(LinkedHashMap<Char, TrieNode>())
+            for ((word, freq) in wordFreqs) {
+                var group = 0
+                for ((i, ch) in word.withIndex()) {
+                    val nodes = groups[group]
+                    var node = nodes.getOrPut(ch) { TrieNode(ch.toString(), -1, -1, false, -1) }
+                    if (i == word.lastIndex) {
+                        nodes[ch] = node.copy(frequency = freq)
+                    } else {
+                        if (node.childRef < 0) {
+                            node = node.copy(childRef = groups.size)
+                            nodes[ch] = node
+                            groups.add(LinkedHashMap())
+                        }
+                        group = node.childRef
+                    }
+                }
             }
 
             return TextWordlistDict(
                 metadata = DictMetadata(
-                    locale = detectedLocale.ifBlank { "en" },
+                    locale = locale.ifBlank { "en" },
                     description = sourceName,
                     formatVersion = 1,
                     wordCountHint = wordFreqs.size,
                     sourceName = sourceName,
                 ),
-                groups = groups,
+                groups = groups.map { it.values.toList() },
                 wordFreqs = wordFreqs,
-                bigrams = sortedBigrams,
+                bigrams = bigrams,
             )
         }
     }

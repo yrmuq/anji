@@ -25,7 +25,7 @@ Anji is a Russian and English keyboard for Android. It uses the Android input me
 ## Features
 
 - Each layout has its own bundled dictionary. Corrections use nearby keys, word frequency and preceding text.
-- Anji learns where you tap. You choose which words to save and can export or import a personal dictionary.
+- Saved words use the same typo correction as common words. Their weight grows with use. Anji also learns where you tap.
 - Word replacements expand short triggers into text such as an email address.
 - Light, dark and system themes support optional Material You colors. Sound and vibration have separate controls.
 - The optional DeepSeek plugin sends the selection to your configured server when you run a prompt. **With no selection it sends the entire field.** It is unavailable in password fields and other fields Anji identifies as sensitive. Settings checks GitHub for newer public releases.
@@ -71,7 +71,7 @@ Stable releases are requested manually. After the first release, eligible depend
 2. Open the APK and install it. If prompted, allow your browser or file manager to install apps from this source.
 3. Open Anji, tap **Connect** and enable Anji Keyboard in Android settings. Select it from the system keyboard picker.
 
-Install updates over the existing app to preserve settings and saved words. **Anji** and **Anji Dev** install side by side and keep separate data. The development keyboard appears as **Anji Keyboard Dev**.
+Install updates over the existing app to preserve settings and saved words. **Anji** and **Anji dev** install side by side and keep separate data. The development keyboard appears as **Anji Keyboard dev**.
 
 ### Transferring data
 

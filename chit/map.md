@@ -2,16 +2,16 @@
 
 - `.github/project.yml` and `.github/workflows/` — Android app inputs and callers for shared APK checks, isolated signing, dev draft, stable release, recovery, Trivy and synchronization.
 - `.github/workflows/version.yml` — calls the shared version verifier and isolated commit status reporter when the publisher dispatches a reserved version.
-- `.github/scripts/device.py` — emulator upgrade data, keyboard, settings and file transfer checks, theme captures and Russian large-text smoke test. `.github/scripts/check-infra.sh` checks resource and error catalog parity.
+- `.github/scripts/device.py` — emulator upgrade data, keyboard, settings and file transfer checks, theme captures, Russian large-text smoke test and stable/dev isolation checks. `.github/scripts/check-infra.sh` checks resource and error catalog parity.
 - `app/src/dev/res/` — localized development labels for the launcher, keyboard and input languages.
 - `app/build.gradle.kts` and `app/proguard-rules.pro` — unsigned `release` and `dev` APKs with the same R8 minification and resource shrinking.
 - `dictionaries/manifest.json` — pinned `Helium314/aosp-dictionaries` revision and bundled RU/EN asset paths tracked by `renovate.json` and fetched by Gradle `fetchBundledDictionaries`.
 - `app/src/main/java/com/yrmuq/anji/core/errors/` — `AnjiErrorCode` and `AnjiException` aligned with `docs/errors.md`.
 - `app/src/main/java/com/yrmuq/anji/core/emoji/` — `EmojiCatalog` reads Renovate-tracked JEmoji data for bilingual search, filtering and recent choices. `EmojiDeletion` finds whole emoji boundaries for Backspace.
 - `app/src/main/java/com/yrmuq/anji/core/layout/` — extensible `LanguagePack` contract, `RussianLanguagePack`, `EnglishLanguagePack`, `LanguageRegistry`, and key hitbox `LayoutGeometry`.
-- `app/src/main/java/com/yrmuq/anji/core/dict/` — zero-allocation AOSP v2/v202 binary `.dict` reader (`AospBinaryDict`) and plain/`.combined` wordlist parser (`TextWordlistDict`) for tests.
+- `app/src/main/java/com/yrmuq/anji/core/dict/` — zero-allocation AOSP v2/v202 binary `.dict` reader (`AospBinaryDict`) and plain/`.combined` wordlist parser (`TextWordlistDict`) for word lists and the personal dictionary index.
 - `app/src/main/java/com/yrmuq/anji/core/typing/` — `AdaptiveTouchProfile` (bounded per-key & global offset learning), `SpatialBeamDecoder` (`Abyss` single-mode coordinate-aware beam search with substitutions/transpositions/omissions/insertions, hyphen recovery, proper-noun guard, bigram context and Russian neighbor corrections for known words), `WordReplacementMatcher` (case-insensitive space-triggered text/symbol expansion), `AutoCapsResolver`, and `NextWordPredictor`.
-- `app/src/main/java/com/yrmuq/anji/core/personal/` — `PersonalDictionary` (manual-only explicit saves, blocklist, personal bigrams, versioned JSON export/import).
+- `app/src/main/java/com/yrmuq/anji/core/personal/` — `PersonalDictionary` (manual-only explicit saves, blocklist, personal bigrams, cached per-layout correction tries, versioned JSON export/import).
 - `app/src/main/java/com/yrmuq/anji/core/gesture/` — `BackspaceSwipeController` (character-by-character swipe-left selection and release deletion).
 - `app/src/main/java/com/yrmuq/anji/core/plugin/` — `KeyboardPlugin` contract and `DeepSeekPlugin` (OpenAI-compatible chat completions via OkHttp, prompt presets, selection-or-full-text targeting, sensitive-field guard).
 - `app/src/main/java/com/yrmuq/anji/data/` — `AnjiBackup` (section selection, JSON validation and replacement), `AnjiPreferences` (settings, shared dictionary, touch profile and backup restore), `EmojiHistory` (recent emoji), `DictionaryRepository` (bundled assets + update-date metadata), and `UpdateChecker` (SemVer check against GitHub latest release).

@@ -1,6 +1,6 @@
 <resources>
-    <string name="app_name">Anji Dev</string>
-    <string name="ime_service_label">Клавиатура Anji Dev</string>
-    <string name="subtype_ru">Русский (Anji Dev)</string>
-    <string name="subtype_en">Английский (Anji Dev)</string>
+    <string name="app_name">Anji dev</string>
+    <string name="ime_service_label">Клавиатура Anji dev</string>
+    <string name="subtype_ru">Русский (Anji dev)</string>
+    <string name="subtype_en">Английский (Anji dev)</string>
 </resources>
