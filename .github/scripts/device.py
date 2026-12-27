@@ -130,12 +130,11 @@ def capture_save_scenarios():
     type_keys([k, backspace], 'deleting', 0.1)
     time.sleep(0.6)
     capture('save-after-deletion')
-    type_keys([k, (168, 405)], 'inside-word')
-    shell('input keyevent KEYCODE_MOVE_END; input tap 1000 2050')
     # Type "првиет", commit "привет", then remove the separator and undo.
     typo = [(445, 1890), (540, 1890), (250, 1890), (540, 2040), (445, 1745), (627, 2040)]
     type_keys(typo + [space], 'corrected')
     type_keys([backspace, backspace], 'undo')
+    type_keys([(168, 405)], 'inside-word')
 
 
 def exercise_data(theme):
