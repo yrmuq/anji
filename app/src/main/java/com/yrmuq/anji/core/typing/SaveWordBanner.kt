@@ -1,0 +1,68 @@
+package com.yrmuq.anji.core.typing
+
+import com.yrmuq.anji.core.layout.LanguagePack
+
+internal enum class SaveWordTrigger {
+    TYPING, DELETION, SPACE, UNDO, CURSOR;
+
+    val delayMs: Long get() = if (this == TYPING || this == DELETION) 500L else 0L
+}
+
+internal object SaveWordBanner {
+    const val CONTEXT = 128
+    private const val PUNCTUATION = ".,!?;:…»”’)]}\""
+
+    fun wordAtCursor(before: String, after: String, pack: LanguagePack, trigger: SaveWordTrigger): String? {
+        var end = before.length
+        var right = 0
+        // At the start of a tapped word prefer that word. Space and deletion look back instead.
+        if (trigger == SaveWordTrigger.CURSOR || before.lastOrNull()?.let(pack::isWordChar) == true) {
+            while (right < after.length && pack.isWordChar(after[right])) right++
+        }
+        if (trigger == SaveWordTrigger.CURSOR && right == 0 && after.firstOrNull().isTokenChar()) return null
+        if (right == 0) {
+            if (end > 0 && before[end - 1] == ' ') end--
+            while (end > 0 && before[end - 1] in PUNCTUATION) end--
+        }
+        var start = end
+        while (start > 0 && pack.isWordChar(before[start - 1])) start--
+
+        // Never save one side of a clipped word or a mixed-language identifier.
+        if ((start == 0 && before.length >= CONTEXT) || right >= CONTEXT) return null
+        if (before.getOrNull(start - 1).isTokenChar()) return null
+        if (end == before.length && after.getOrNull(right).isTokenChar()) return null
+        val word = (before.substring(start, end) + after.substring(0, right)).trim('-', '\'')
+        return word.takeIf { it.length >= 2 && it.any(Char::isLetter) }
+    }
+
+    private fun Char?.isTokenChar() = this != null && (isLetterOrDigit() || this == '_')
+}
+
+/** Editor acknowledgements of keyboard edits must not turn a delayed banner into an instant one. */
+internal class SaveWordCursor {
+    private var position = -1
+    private val pending = ArrayDeque<Int>()
+
+    fun reset(cursor: Int) {
+        position = cursor
+        pending.clear()
+    }
+
+    fun expectEdit(delta: Int) {
+        if (position < 0) return
+        position = (position + delta).coerceAtLeast(0)
+        // Some editors never send selection updates.
+        if (pending.size >= 32) pending.removeFirst()
+        pending.addLast(position)
+    }
+
+    fun isKeyboardMove(cursor: Int): Boolean {
+        val index = pending.indexOf(cursor)
+        if (index < 0) {
+            reset(cursor)
+            return false
+        }
+        repeat(index + 1) { pending.removeFirst() }
+        return true
+    }
+}

@@ -287,7 +287,6 @@ class SpatialBeamDecoder {
         val spatialCost: Double,
         val editsUsed: Int,
         val terminalFreq: Int,
-        val pendingTransposedTap: Int = -1,
     )
 
     companion object {
@@ -296,7 +295,7 @@ class SpatialBeamDecoder {
         private const val MAX_LENGTH_DELTA = 2
         private const val NEIGHBOR_RADIUS_SQ = 2.20 // ~1.48 key-units covers all 8 immediate physical neighbors
         private const val SPATIAL_NEIGHBOR_WEIGHT = 2.15
-        private const val SPATIAL_FAR_PENALTY = 5.20
+        private const val DISTANT_KEY_COST = 4.85
         private const val OMISSION_COST = 2.25
         private const val PUNCT_OMISSION_COST = 0.45
         private const val INSERTION_COST = 2.65
@@ -343,59 +342,36 @@ class SpatialBeamDecoder {
             knownNeighbor = literalWord.takeIf { checkRussianNeighbor },
         )
 
-        // 1. Score trie dictionary via Abyss spatial beam search (strict -2..+2 length corridor & neighbor priority)
-        val literalFirstIsLower = literalWord.firstOrNull()?.isLowerCase() == true
-        if (dictionary != null) {
-            val trieMatches = runSpatialBeam(
-                dictionary = dictionary,
+        val personalTrie = personalDictionary.correctionTrie(loc)
+        for (source in listOfNotNull(personalTrie, dictionary)) {
+            val matches = runSpatialBeam(
+                dictionary = source,
                 touches = touches,
                 adjustedTaps = adjustedTaps,
                 geometry = geometry,
                 bigramBoosts = bigramBoosts,
                 minAllowedLen = minAllowedLen,
                 maxAllowedLen = maxAllowedLen,
-                literalFirstIsLower = literalFirstIsLower,
+                literalFirstIsLower = literalWord.first().isLowerCase(),
                 unknownLiteral = literalWord.takeUnless { literalIsKnown },
+                usage = if (source === personalTrie) {
+                    { word -> personalDictionary.getFrequency(word, loc) }
+                } else null,
             )
-            for ((word, score) in trieMatches) {
-                if (word.any { it.isWhitespace() }) continue
-                if (word.length !in minAllowedLen..maxAllowedLen) continue
+            for ((word, score) in matches) {
                 if (personalDictionary.isBlocked(word, loc)) continue
-                val cased = applyCasePattern(word, literalWord)
-                val key = cased.lowercase()
-                val existing = candidates[key]
+                val saved = personalDictionary.savedEntry(word, loc)
+                if (source === personalTrie && saved == null) continue
+                val cased = saved?.word?.takeIf { it.any(Char::isUpperCase) } ?: applyCasePattern(word, literalWord)
+                val existing = candidates[word]
                 if (existing == null || score > existing.score) {
-                    candidates[key] = SuggestionCandidate(
+                    candidates[word] = SuggestionCandidate(
                         word = cased,
                         score = score,
                         isLiteral = cased.equals(literalWord, ignoreCase = true),
-                        isFromPersonal = false,
+                        isFromPersonal = saved != null,
                     )
                 }
-            }
-        }
-
-        // 2. Score personal dictionary entries strictly within -2..+2 length corridor
-        for (entry in personalDictionary.wordsForLocale(loc)) {
-            if (entry.word.any { it.isWhitespace() }) continue
-            if (personalDictionary.isBlocked(entry.word, loc)) continue
-            val w = entry.word
-            if (w.length !in minAllowedLen..maxAllowedLen) continue
-            val cost = spatialWordCost(w, touches, adjustedTaps, geometry)
-            if (cost.isInfinite() || cost > 8.5) continue
-            val freqScore = 2.4 + ln(entry.frequency.toDouble() + 2.0) * 0.65
-            val contextBoost = bigramBoosts[w.lowercase()] ?: 0.0
-            val score = freqScore + contextBoost - cost
-            val cased = if (w.any { it.isUpperCase() }) w else applyCasePattern(w, literalWord)
-            val key = cased.lowercase()
-            val existing = candidates[key]
-            if (existing == null || score > existing.score) {
-                candidates[key] = SuggestionCandidate(
-                    word = cased,
-                    score = score,
-                    isLiteral = cased.equals(literalWord, ignoreCase = true),
-                    isFromPersonal = true,
-                )
             }
         }
 
@@ -411,6 +387,7 @@ class SpatialBeamDecoder {
             literalInPersonal = literalInPersonal,
             literalFreq = literalFreq,
             sortedCandidates = sorted,
+            personalTrie = personalTrie,
             neighborContext = bigramBoosts.keys.takeIf { checkRussianNeighbor },
             dictionary = dictionary,
             geometry = geometry,
@@ -498,6 +475,7 @@ class SpatialBeamDecoder {
         maxAllowedLen: Int,
         literalFirstIsLower: Boolean,
         unknownLiteral: String?,
+        usage: ((String) -> Int)?,
     ): List<Pair<String, Double>> {
         val totalTaps = touches.size
         val maxAllowedEdits = if (totalTaps <= 2) 1 else MAX_EDITS
@@ -516,7 +494,7 @@ class SpatialBeamDecoder {
         fun recordCandidate(word: String, freq: Int, cost: Double, completionPenalty: Double = 0.0) {
             if (freq <= 0 || word.isEmpty() || word.any { it.isWhitespace() }) return
             if (word.length !in minAllowedLen..maxAllowedLen) return
-            val freqScore = ln(freq.toDouble() + 1.0) * 0.62
+            val freqScore = ln(freq.toDouble() + (usage?.invoke(word) ?: 0) + 1.0) * 0.62
             val rareWordPenalty = when {
                 freq >= 50 -> 0.0
                 // Trust five or more matching letters over a completion that changes the ending.
@@ -535,6 +513,26 @@ class SpatialBeamDecoder {
             val prev = finished[key]
             if (prev == null || totalScore > prev) {
                 finished[key] = totalScore
+            }
+        }
+
+        // Check a single exact swap independently of how the dictionary groups letters into nodes.
+        if (unknownLiteral != null && unknownLiteral.length == totalTaps && totalTaps >= 2) {
+            val typed = CharArray(totalTaps) { unknownLiteral[it].lowercaseChar() }
+            val cost = TRANSPOSITION_COST + touches.indices.sumOf { i ->
+                charTapCost(typed[i], i, touches, adjustedTaps, geometry)
+            }
+            for (i in 0 until typed.lastIndex) {
+                val a = typed[i]
+                val b = typed[i + 1]
+                if (a == b || !a.isLetter() || !b.isLetter()) continue
+                typed[i] = b
+                typed[i + 1] = a
+                val swapped = typed.concatToString()
+                typed[i] = a
+                typed[i + 1] = b
+                val freq = dictionary.lookupFrequency(swapped)
+                if (freq > 0) recordCandidate(swapped, freq, cost)
             }
         }
 
@@ -635,8 +633,8 @@ class SpatialBeamDecoder {
                             )
                         }
 
-                        // Transposition: match edgeChar against tapIdx + 1, immediately resolving tapIdx
-                        if (state.pendingTransposedTap == -1 && state.editsUsed < maxAllowedEdits && tapIdx + 1 < totalTaps) {
+                        // Keep approximate swaps for words with other missed or misplaced taps.
+                        if (state.editsUsed < maxAllowedEdits && tapIdx + 1 < totalTaps) {
                             val swapDist = charTapCost(edgeChar, tapIdx + 1, touches, adjustedTaps, geometry)
                             if (swapDist < 1.8) {
                                 val swapCost = state.spatialCost + swapDist + TRANSPOSITION_COST
@@ -821,52 +819,11 @@ class SpatialBeamDecoder {
         val distSq = (dx * dx + dy * dy).toDouble()
         val exactDiscount = if (candidateChar == literal) -CASE_EXACT_BONUS else 0.0
         val ёDiscount = if ((candidateChar == 'ё' && literal == 'е') || (candidateChar == 'ъ' && literal == 'ь')) 0.16 else 0.0
-        val neighborPenalty = if (candidateChar != literal && distSq > NEIGHBOR_RADIUS_SQ) SPATIAL_FAR_PENALTY else 0.0
-        return (distSq * SPATIAL_NEIGHBOR_WEIGHT + neighborPenalty + exactDiscount + ёDiscount).coerceAtLeast(0.0)
-    }
-
-    private fun spatialWordCost(
-        word: String,
-        touches: List<TouchSample>,
-        adjustedTaps: List<Pair<Float, Float>>,
-        geometry: LayoutGeometry,
-    ): Double {
-        val wLower = word.lowercase()
-        val n = touches.size
-        val m = wLower.length
-        if (abs(m - n) > MAX_LENGTH_DELTA) return Double.POSITIVE_INFINITY
-        if (m == n) {
-            var sum = 0.0
-            for (i in 0 until n) {
-                sum += charTapCost(wLower[i], i, touches, adjustedTaps, geometry)
-            }
-            return sum
+        // A distant letter can be a spelling error. Keep it behind nearby keys in either dictionary.
+        if (candidateChar != literal && distSq > NEIGHBOR_RADIUS_SQ) {
+            return if (touches.size >= 4) DISTANT_KEY_COST else Double.POSITIVE_INFINITY
         }
-        if (m > n && wLower.startsWith(touches.map { it.literalChar.lowercaseChar() }.joinToString(""))) {
-            return 1.3 + (m - n) * 0.65
-        }
-        // Edit distance fallback for personal dictionary words within -2..+2
-        val dist = damerauLevenshtein(touches.map { it.literalChar.lowercaseChar() }.joinToString(""), wLower)
-        return if (dist <= 2) dist * 2.8 else Double.POSITIVE_INFINITY
-    }
-
-    private fun damerauLevenshtein(a: String, b: String): Int {
-        val m = a.length
-        val n = b.length
-        val dp = Array(m + 1) { IntArray(n + 1) }
-        for (i in 0..m) dp[i][0] = i
-        for (j in 0..n) dp[0][j] = j
-        for (i in 1..m) {
-            for (j in 1..n) {
-                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
-                var v = minOf(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost)
-                if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) {
-                    v = minOf(v, dp[i - 2][j - 2] + 1)
-                }
-                dp[i][j] = v
-            }
-        }
-        return dp[m][n]
+        return (distSq * SPATIAL_NEIGHBOR_WEIGHT + exactDiscount + ёDiscount).coerceAtLeast(0.0)
     }
 
     private fun chooseAutocorrectAbyss(
@@ -875,6 +832,7 @@ class SpatialBeamDecoder {
         literalInPersonal: Boolean,
         literalFreq: Int,
         sortedCandidates: List<SuggestionCandidate>,
+        personalTrie: TrieDictionary?,
         neighborContext: Set<String>?,
         dictionary: TrieDictionary?,
         geometry: LayoutGeometry,
@@ -902,6 +860,7 @@ class SpatialBeamDecoder {
                 literalWord = literalWord,
                 literalFreq = effectiveLiteralFreq,
                 sortedCandidates = sortedCandidates,
+                personalTrie = personalTrie,
                 dictionary = dictionary,
                 geometry = geometry,
             )
@@ -916,7 +875,7 @@ class SpatialBeamDecoder {
             // With context, tolerate a near tie. Otherwise the neighboring key must win on tap evidence.
             val margin = if (word in neighborContext) 0.9 else 0.0
             if (alternative.score + margin <= literal.score || !isSingleNeighborMiss(literalWord, word, geometry)) return null
-            val frequency = dictionary.lookupFrequency(word)
+            val frequency = maxOf(dictionary.lookupFrequency(word), personalTrie?.lookupFrequency(word) ?: 0)
             return alternative.word.takeIf { frequency >= 130 && frequency >= literalFreq * 1.5 }
         }
         val topCandidate = sortedCandidates.firstOrNull() ?: return null
@@ -954,6 +913,7 @@ class SpatialBeamDecoder {
         literalWord: String,
         literalFreq: Int,
         sortedCandidates: List<SuggestionCandidate>,
+        personalTrie: TrieDictionary?,
         dictionary: TrieDictionary?,
         geometry: LayoutGeometry,
     ): String? {
@@ -970,7 +930,7 @@ class SpatialBeamDecoder {
             if (!isSingleNeighborMiss(lowerLit, lowerW, geometry)) continue
 
             // Require lowercase frequency so capitalized-only proper nouns never hijack lowercase words.
-            val candFreq = dictionary.lookupFrequency(lowerW)
+            val candFreq = maxOf(dictionary.lookupFrequency(lowerW), personalTrie?.lookupFrequency(lowerW) ?: 0)
             val minCandFreq = if (literalFreq > 45) 150 else 130
             if (candFreq >= minCandFreq && candFreq >= literalFreq * 3.0 && candFreq > bestFreq) {
                 bestFreq = candFreq

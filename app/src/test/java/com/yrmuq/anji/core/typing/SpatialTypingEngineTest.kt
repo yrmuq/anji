@@ -43,6 +43,131 @@ class SpatialTypingEngineTest {
     }
 
     @Test
+    fun savedWordsUseTheSameCorrectionsAsFrequentWords() {
+        for ((loc, spelling, typos) in listOf(
+            Triple("ru", "анжиклава", listOf("анжиклавп", "ажниклава", "анжклава", "анжикллава",
+                "анжикла", "анжиклввп", "анжиклыва", "анжиклаза")),
+            Triple("en", "brightfox", listOf("brigthfox", "brightfoxx", "brighfox", "brifhtfoc", "brightfo")),
+        )) {
+            val geom = if (loc == "ru") ruGeometry() else enGeometry()
+            val regular = TextWordlistDict.parse("$spelling 255".byteInputStream(), loc)
+            val personal = PersonalDictionary().apply { addExplicit(spelling, loc) }
+            for (typed in typos) {
+                val taps = typed.map { tapFor(geom, it) }
+                val fromRegular = decoder.decode(taps, typed, loc, geom, AdaptiveTouchProfile(), regular,
+                    PersonalDictionary(), null)
+                val fromSaved = decoder.decode(taps, typed, loc, geom, AdaptiveTouchProfile(), null,
+                    personal, null)
+                assertEquals(typed, spelling, fromRegular.autocorrectWord)
+                assertEquals(typed, fromRegular.autocorrectWord, fromSaved.autocorrectWord)
+                assertTrue(fromSaved.suggestions.first().isFromPersonal)
+            }
+        }
+    }
+
+    @Test
+    fun savedWordsWinEqualMissesAndUsageBreaksTies() {
+        val geom = enGeometry()
+        val dict = TextWordlistDict.parse("west 150".byteInputStream(), "en")
+        val saved = PersonalDictionary()
+        // E is halfway between W and R.
+        val taps = "eest".map { tapFor(geom, it) }
+        fun correction() = decoder.decode(taps, "eest", "en", geom,
+            AdaptiveTouchProfile(), dict, saved, null).autocorrectWord
+        assertEquals("west", correction())
+        saved.addExplicit("rest", "en")
+        assertEquals("rest", correction())
+        saved.addExplicit("west", "en")
+        repeat(20) { saved.recordKnownWordUse("west", "en") }
+        assertEquals("west", correction())
+        repeat(40) { saved.recordKnownWordUse("rest", "en") }
+        assertEquals("rest", correction())
+    }
+
+    @Test
+    fun savedSpellingsCompeteWithRealWordsButProtectIntentionalInput() {
+        val geom = ruGeometry()
+        val ru = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
+        val saved = PersonalDictionary().apply { addExplicit("Анжи", "ru") }
+        fun decode(word: String) = decoder.decode(word.map { tapFor(geom, it) }, word, "ru", geom,
+            AdaptiveTouchProfile(), ru, saved, null)
+        assertEquals("Анжи", decode("анди").autocorrectWord)
+        assertEquals("Анжи", decode("анзи").autocorrectWord)
+        assertEquals("Анжи", decode("анхи").autocorrectWord)
+        assertNull(decode("Анжи").autocorrectWord)
+        assertNull(decode("АНДИ").autocorrectWord)
+        saved.addExplicit("анди", "ru")
+        assertNull(decode("анди").autocorrectWord)
+        saved.addExplicit("кот", "ru")
+        assertNull(decode("кит").autocorrectWord)
+        saved.addExplicit("привэт", "ru")
+        assertEquals("привет", decode("привкт").autocorrectWord)
+    }
+
+    @Test
+    fun savedWordRankingTracksUsageDeletionAndRestoreWithoutLeakingAcrossLayouts() {
+        val geom = enGeometry()
+        val personal = PersonalDictionary()
+        fun decode(word: String) = decoder.decode(word.map { tapFor(geom, it) }, word, "en", geom,
+            AdaptiveTouchProfile(), null, personal, null)
+        personal.addExplicit("BrightFox", "ru")
+        assertNull(decode("brigthfox").autocorrectWord)
+        personal.addExplicit("BrightFox", "en")
+        val first = decode("brigthfox")
+        assertEquals("BrightFox", first.autocorrectWord)
+        personal.recordKnownWordUse("brightfox", "en")
+        assertTrue(decode("brigthfox").suggestions.first().score > first.suggestions.first().score)
+        val backup = personal.exportJson()
+        personal.removeOrBlock("BrightFox", "en")
+        assertNull(decode("brigthfox").autocorrectWord)
+        personal.addExplicit("bright", "en")
+        personal.importJson(backup, merge = false)
+        assertEquals("BrightFox", decode("brigthfox").autocorrectWord)
+        assertNull(decode("brigth").autocorrectWord)
+        personal.clearAll()
+        assertNull(decode("brigthfox").autocorrectWord)
+    }
+
+    @Test
+    fun recognizesAdjacentSwapsAcrossBundledDictionarySegments() {
+        for ((loc, words) in listOf(
+            "ru" to listOf("единственное", "клавиатура", "подтверждение"),
+            "en" to listOf("keyboard", "dictionary"),
+        )) {
+            val dict = AospBinaryDict.fromFile(assetFile("main_$loc.dict"), fallbackLocale = loc)
+            val geom = if (loc == "ru") ruGeometry() else enGeometry()
+            val personal = PersonalDictionary()
+            for (word in words) {
+                for (i in 0 until word.lastIndex) {
+                    if (word[i] == word[i + 1]) continue
+                    val typo = word.replaceRange(i, i + 2, "${word[i + 1]}${word[i]}")
+                    val result = decoder.decode(typo.map { tapFor(geom, it) }, typo, loc, geom,
+                        AdaptiveTouchProfile(), dict, personal, null)
+                    assertEquals(typo, word, result.autocorrectWord)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun adjacentSwapsPreserveCaseAndRespectKnownSavedAndBlockedWords() {
+        val ru = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
+        val geom = ruGeometry()
+        val personal = PersonalDictionary()
+        fun predict(word: String) = decoder.decode(word.map { tapFor(geom, it.lowercaseChar(), dxRatio = 0.18f) },
+            word, "ru", geom, AdaptiveTouchProfile(), ru, personal, null)
+        assertEquals("Единственное", predict("Едиснтвенное").autocorrectWord)
+        assertNull(predict("единственное").autocorrectWord)
+        assertNull(predict("кот").autocorrectWord)
+        assertNull(predict("кто").autocorrectWord)
+        personal.addExplicit("едиснтвенное", "ru")
+        assertNull(predict("едиснтвенное").autocorrectWord)
+        personal.clearAll()
+        personal.removeOrBlock("единственное", "ru")
+        assertTrue(predict("едиснтвенное").suggestions.none { it.word == "единственное" })
+    }
+
+    @Test
     fun recoversRussianWordFromAdjacentKeyMissAndTransposition() {
         val ruDict = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
         val geom = ruGeometry()

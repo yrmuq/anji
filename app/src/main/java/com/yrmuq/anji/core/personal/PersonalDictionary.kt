@@ -1,5 +1,6 @@
 package com.yrmuq.anji.core.personal
 
+import com.yrmuq.anji.core.dict.TextWordlistDict
 import com.yrmuq.anji.core.errors.AnjiErrorCode
 import com.yrmuq.anji.core.errors.AnjiException
 import org.json.JSONArray
@@ -21,9 +22,11 @@ class PersonalDictionary {
     companion object {
         const val SCHEMA_VERSION = 1
         private const val MAX_BIGRAMS_PER_PREV = 24
+        private const val COMMON_WORD_FREQUENCY = 255
     }
 
     private val wordsByLocale = HashMap<String, LinkedHashMap<String, PersonalWordEntry>>()
+    private val correctionTries = HashMap<String, TextWordlistDict>()
     private val blockedByLocale = HashMap<String, MutableSet<String>>()
     private val bigramsByLocale = HashMap<String, HashMap<String, LinkedHashMap<String, Int>>>()
 
@@ -35,6 +38,7 @@ class PersonalDictionary {
         val map = wordsByLocale.getOrPut(loc) { LinkedHashMap() }
         val key = clean.lowercase()
         val existing = map[key]
+        if (existing == null) correctionTries.remove(loc)
         map[key] = if (existing != null) {
             existing.copy(word = clean, frequency = existing.frequency + 1)
         } else {
@@ -73,7 +77,7 @@ class PersonalDictionary {
         val clean = normalize(word) ?: return
         val loc = locale.lowercase()
         val key = clean.lowercase()
-        wordsByLocale[loc]?.remove(key)
+        if (wordsByLocale[loc]?.remove(key) != null) correctionTries.remove(loc)
         bigramsByLocale[loc]?.values?.forEach { it.remove(key) }
         if (suppressSystemSuggestion) {
             blockedByLocale.getOrPut(loc) { HashSet() }.add(key)
@@ -97,6 +101,20 @@ class PersonalDictionary {
         val key = normalize(word)?.lowercase() ?: return 0
         return wordsByLocale[locale.lowercase()]?.get(key)?.frequency ?: 0
     }
+
+    // Cache spelling only. Ranking reads the live usage count without rebuilding the trie.
+    @Synchronized
+    internal fun correctionTrie(locale: String): TextWordlistDict? {
+        val words = wordsByLocale[locale] ?: return null
+        if (words.isEmpty()) return null
+        return correctionTries.getOrPut(locale) {
+            TextWordlistDict.fromFrequencies(words.mapValues { COMMON_WORD_FREQUENCY }, locale, "personal")
+        }
+    }
+
+    @Synchronized
+    internal fun savedEntry(lowercaseWord: String, locale: String): PersonalWordEntry? =
+        wordsByLocale[locale]?.get(lowercaseWord)
 
     @Synchronized
     fun wordsForLocale(locale: String): List<PersonalWordEntry> {
@@ -127,6 +145,7 @@ class PersonalDictionary {
 
     @Synchronized
     fun clearAll() {
+        correctionTries.clear()
         wordsByLocale.clear()
         blockedByLocale.clear()
         bigramsByLocale.clear()
@@ -251,6 +270,7 @@ class PersonalDictionary {
             clearAll()
         }
         for (entry in newWords) {
+            correctionTries.remove(entry.locale)
             val map = wordsByLocale.getOrPut(entry.locale) { LinkedHashMap() }
             val key = entry.word.lowercase()
             val prev = map[key]

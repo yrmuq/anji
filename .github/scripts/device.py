@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import subprocess as sp
 import sys
+import tempfile
 import time
 import xml.etree.ElementTree as ET
 
@@ -66,7 +67,7 @@ def capture(name):
     Path('screens/'+name+'.png').write_bytes(image)
 
 
-def seed():
+def seed_files(root, prefs):
     # Keep Android's original file ownership and labels.
     assert shell('id -u') == '0'
     data = ET.fromstring(shell('cat '+prefs))
@@ -78,6 +79,7 @@ def seed():
     file = root + '/files/personal_dictionary.json'
     uid = shell('stat -c %u '+root)
     assert uid.isdigit()
+    shell(f'mkdir -p {root}/files && chown {uid}:{uid} {root}/files && restorecon {root}/files')
     sp.run(['adb','shell','cat > '+file], input=b'{"schemaVersion":1,"words":[{"word":"sunbeam","locale":"en","frequency":1,"addedAtMs":1}]}', check=True)
     shell(f'chown {uid}:{uid} {file} && restorecon {file}')
 
@@ -98,10 +100,56 @@ def scroll_to(text):
     raise AssertionError('Missing ' + text)
 
 
+def capture_keyboard_strip(theme):
+    # Tap a nonsense word on the Pixel 6 keyboard, then capture the count before release.
+    shell('input tap 350 1745; input tap 732 1745; input tap 350 1745; input tap 732 1745')
+    time.sleep(0.1)
+    if theme == 'light':
+        capture('save-typing')
+    time.sleep(0.9)
+    capture('save-word-' + theme)
+    with sp.Popen(['adb', 'shell', 'input swipe 1000 2050 100 2050 1600']) as swipe:
+        time.sleep(0.9)
+        capture('delete-count-' + theme)
+        assert swipe.wait(timeout=10) == 0
+    if theme == 'light':
+        capture_save_scenarios()
+
+
+def capture_save_scenarios():
+    # Use the actual keyboard so Android sends the same cursor updates as during typing.
+    def type_keys(keys, name, pause=0.2):
+        shell('; '.join(f'input tap {x} {y}' for x, y in keys))
+        time.sleep(pause)
+        capture('save-' + name)
+
+    space, backspace = (530, 2180), (1000, 2050)
+    k, sh = (350, 1745), (732, 1745)
+    type_keys([k, sh, k, sh, space], 'space')
+    type_keys([backspace, (855, 2180), space], 'punctuation')
+    type_keys([k, backspace], 'deleting', 0.1)
+    time.sleep(0.6)
+    capture('save-after-deletion')
+    # Type "првиет", commit "привет", then remove the separator and undo.
+    typo = [(445, 1890), (540, 1890), (250, 1890), (540, 2040), (445, 1745), (627, 2040)]
+    type_keys(typo + [space], 'corrected')
+    type_keys([backspace, backspace], 'undo')
+    type_keys([(168, 405)], 'inside-word')
+
+
 def exercise_data(theme):
     ru = theme == 'russian-large'
     start()
     button = scroll_to('Экспорт' if ru else 'Export')
+    if ru:
+        shell('input swipe 450 1400 450 550 350')
+        time.sleep(0.5)
+        tree = screen()
+        button = label(tree, 'Экспорт')
+        badge = next(n for n in tree.iter()
+                     if n.get('content-desc') in ('Последняя версия', 'Доступно обновление'))
+        left, top, right, bottom = map(int, re.findall(r'\d+', badge.get('bounds')))
+        assert right - left == bottom - top > 0, 'Clipped version badge'
     capture('data-' + theme)
     tap(button)
     tree = screen()
@@ -151,6 +199,61 @@ def exercise_data(theme):
     assert ET.fromstring(shell('cat '+prefs)).find("int[@name='vibration_strength']").get('value') == '61'
 
 
+def check_isolation():
+    # Only the disposable Actions emulator may run the uninstall test.
+    if (os.environ.get('GITHUB_ACTIONS') != 'true' or app != 'com.yrmuq.anji.dev'
+            or '1' not in (shell('getprop ro.kernel.qemu'), shell('getprop ro.boot.qemu'))):
+        raise RuntimeError('Isolation checks require the disposable Actions emulator')
+    stable = app.removesuffix('.dev')
+    version = Path('VERSION').read_text().strip()
+    apk, = Path('dist').glob('*.apk')
+    tools = Path(os.environ['ANDROID_HOME']) / 'build-tools' / '36.1.0'
+    if not (tools/'apksigner').is_file():
+        sp.run(['sdkmanager', 'build-tools;36.1.0'], check=True, timeout=180)
+    with tempfile.TemporaryDirectory() as tmp:
+        release = Path(tmp) / 'stable.apk'
+        url = f'https://github.com/yrmuq/anji/releases/download/v{version}/anji-{version}.apk'
+        sp.run(['curl', '-fsSL', '--retry', '3', '--max-time', '90', url, '-o', release], check=True)
+        signature = sp.check_output([tools/'apksigner', 'verify', '--print-certs', release], text=True)
+        cert = sp.check_output(['yq', '-r', '.android.release.certificate', '.github/project.yml'], text=True).strip()
+        assert 'Signer #1 certificate SHA-256 digest: ' + cert in signature.splitlines()
+        for file, package, name in [(release, stable, 'Anji'), (apk, app, 'Anji dev')]:
+            info = sp.check_output([tools/'aapt', 'dump', 'badging', file], text=True)
+            assert f"package: name='{package}'" in info
+            for suffix in ('', '-ru'):
+                assert f"application-label{suffix}:'{name}'" in info.splitlines()
+        device('install', str(release))
+    stable_activity = stable + '/.ui.SettingsActivity'
+    shell('am start -W -S -n ' + stable_activity)
+    time.sleep(2)
+    assert shell('pidof ' + stable)
+    shell('am force-stop ' + stable)
+    stable_root = '/data/data/' + stable
+    stable_prefs = stable_root + '/shared_prefs/anji_preferences.xml'
+    stable_dict = stable_root + '/files/personal_dictionary.json'
+    seed_files(stable_root, stable_prefs)
+    before = shell('sha256sum ' + stable_prefs + ' ' + stable_dict)
+    assert 'moonlight' in shell('cat ' + root + '/files/personal_dictionary.json')
+    assert shell('stat -c %u ' + root) != shell('stat -c %u ' + stable_root)
+    device('uninstall', app)
+    device('install', 'previous.apk')
+    start()
+    shell('am force-stop ' + app)
+    seed_files(root, prefs)
+    device('install', '-r', str(apk))
+    start()
+    assert 'sunbeam' in shell('cat ' + root + '/files/personal_dictionary.json')
+    assert shell('sha256sum ' + stable_prefs + ' ' + stable_dict) == before
+    device('uninstall', app)
+    assert 'package:' + app not in shell('pm list packages ' + app).splitlines()
+    assert shell('sha256sum ' + stable_prefs + ' ' + stable_dict) == before
+    shell('am start -W -S -n ' + stable_activity)
+    time.sleep(2)
+    assert shell('pidof ' + stable)
+    assert 'sunbeam' in shell('cat ' + stable_dict)
+    print('Anji dev install, launch, upgrade and removal preserved Anji data', flush=True)
+
+
 def exercise():
     assert ET.fromstring(shell('cat '+prefs)).find("int[@name='vibration_strength']").get('value') == '61'
     assert 'sunbeam' in shell('cat '+root+'/files/personal_dictionary.json')
@@ -183,6 +286,7 @@ def exercise():
         assert shell('settings get secure default_input_method') == ime
         assert 'mInputShown=true' in state or 'mIsInputViewShown=true' in state
         capture('screenshot-'+theme)
+        capture_keyboard_strip(theme)
         shell('input keyevent BACK')
         exercise_data(theme)
     shell('settings put system font_scale 1.3')
@@ -200,12 +304,14 @@ def exercise():
     capture('russian-large')
     assert any(n.get('text')=='Оформление' for n in screen().iter())
     exercise_data('russian-large')
+    if app.endswith('.dev') and os.environ.get('MODE') == 'dev':
+        check_isolation()
     assert 'Process: '+app+', PID:' not in shell('logcat -b crash -d')
 
 
 if __name__ == '__main__':
     try:
-        {'seed': seed, 'test': exercise}[sys.argv[1]]()
+        {'seed': lambda: seed_files(root, prefs), 'test': exercise}[sys.argv[1]]()
     except Exception:
         Path('screens').mkdir(exist_ok=True)
         capture('failed')
