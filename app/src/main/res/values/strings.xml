@@ -163,13 +163,8 @@
     <string name="backup_excluded">Could not read %1$s. You can import the other sections.</string>
     <string name="rule_disabled">Edit this shortcut to enable it</string>
     <string name="rule_backup_warning">Older invalid shortcuts (%1$d) will stay disabled.</string>
-    <string name="local_title">Local network access</string>
-    <string name="local_explanation">Anji needs permission to reach your configured DeepSeek server on this network. Public servers still work without it.</string>
-    <string name="local_allowed">Local network access enabled</string>
-    <string name="local_unavailable">Local servers are unavailable. Allow local network access here or in Android settings. Public servers still work.</string>
-    <string name="local_request">Allow local access</string>
-    <string name="local_settings">Open Android settings</string>
-    <string name="local_error">Allow local access in Anji settings to reach this server (%1$s)</string>
+    <string name="local_network">Local network</string>
+    <string name="local_error">Turn on Local network in Anji settings to reach this server (%1$s)</string>
     <string name="result_too_long">The result would exceed the undo limit. Original kept (%1$s)</string>
     <string name="result_unconfirmed">The editor did not confirm the change. Check the text (%1$s)</string>
     <string name="dictionary_limit">Dictionary size limit reached (%1$s)</string>

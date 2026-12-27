@@ -54,7 +54,9 @@ The first emoji tab keeps your 30 most recent choices on this device. When it is
 
 Configure replacements under **Typing → Word replacements**. A trigger must stand alone with no text selected. Matching ignores case and runs before autocorrection. Explicit shortcuts also work in email and web address fields. To use a duplicate or multi-word shortcut from an older backup, edit it into a unique single token.
 
-Under **Plugins**, enter your server, API key and model, then add a prompt preset. A single preset runs immediately. With several presets, you choose one each time. On Android 17 and later, allow local network access in Anji settings if the server is on your local network. You can still use a public server after denying access.
+Under **Plugins**, enter your server, API key and model, then add a prompt preset. A single preset runs immediately. With several presets, you choose one each time.
+
+On Android 17 or later, use **Local network** below **Prompt presets** to connect to a local server. Tap the switch to request access. To revoke access, tap the switch again and change the permission in Android settings. If Android stops showing the permission prompt, the switch opens those settings directly. Public servers still work without this permission.
 
 </details>
 

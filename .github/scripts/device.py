@@ -170,6 +170,15 @@ def exercise_data(theme):
                      if n.get('content-desc') in ('Последняя версия', 'Доступно обновление', 'Обновления не проверены'))
         left, top, right, bottom = map(int, re.findall(r'\d+', badge.get('bounds')))
         assert right - left == bottom - top > 0, 'Clipped version badge'
+        presets = label(tree, 'Промт пресеты')
+        assert presets is not None
+        network = [n for n in tree.iter() if n.get('content-desc') == 'Локальная сеть']
+        if int(shell('getprop ro.build.version.sdk')) >= 37:
+            toggle, = network
+            assert toggle.get('class') == 'android.widget.Switch' and toggle.get('checkable') == 'true'
+            assert int(re.findall(r'\d+', presets.get('bounds'))[3]) <= int(re.findall(r'\d+', toggle.get('bounds'))[1])
+        else:
+            assert not network
     capture('data-' + theme)
     tap(button)
     tree = screen()
