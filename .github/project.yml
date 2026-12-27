@@ -5,6 +5,7 @@ ecosystem: gradle
 architectures: [universal]
 formats: [apk]
 versions: [VERSION]
+version_status: true
 inputs: [.github/scripts/device.py, .github/scripts/check-infra.sh]
 android:
   activity: .ui.SettingsActivity
