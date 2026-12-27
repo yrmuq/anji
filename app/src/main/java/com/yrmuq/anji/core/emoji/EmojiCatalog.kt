@@ -9,7 +9,11 @@ internal data class EmojiEntry(
     val english: String,
     val russian: String,
     val terms: String,
-)
+) {
+    val normalizedSymbol = EmojiCatalog.normalize(symbol)
+    val normalizedEn = EmojiCatalog.normalize(english)
+    val normalizedRu = EmojiCatalog.normalize(russian)
+}
 
 internal object EmojiCatalog {
     const val RECENT_LIMIT = 30
@@ -32,7 +36,7 @@ internal object EmojiCatalog {
     private fun resource(path: String): String =
         checkNotNull(javaClass.classLoader?.getResourceAsStream(path)) { path }.bufferedReader().use { it.readText() }
 
-    private fun normalize(value: String) = value.lowercase().replace('ё', 'е').replace("\uFE0F", "")
+    internal fun normalize(value: String) = value.lowercase().replace('ё', 'е').replace("\uFE0F", "")
 
     private fun Any?.terms() = when (this) {
         is JSONArray -> (0 until length()).joinToString(" ") { optString(it) }
@@ -70,11 +74,13 @@ internal object EmojiCatalog {
         val tokens = text.split(spaces)
         val matches = List(4) { mutableListOf<EmojiEntry>() }
         for (entry in source) {
-            if (!tokens.all { it in entry.terms }) continue
-            val en = normalize(entry.english)
-            val ru = normalize(entry.russian)
+            if (tokens.size == 1) {
+                if (text !in entry.terms) continue
+            } else if (!tokens.all { it in entry.terms }) continue
+            val en = entry.normalizedEn
+            val ru = entry.normalizedRu
             val rank = when {
-                text == normalize(entry.symbol) || text == en || text == ru -> 0
+                text == entry.normalizedSymbol || text == en || text == ru -> 0
                 en.startsWith(text) || ru.startsWith(text) -> 1
                 text in en || text in ru -> 2
                 else -> 3

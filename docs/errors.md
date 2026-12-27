@@ -34,4 +34,14 @@
 | `ANJI-E031` | Invalid, incomplete or unsupported Anji backup. |
 | `ANJI-E032` | Backup exceeds the 8 MiB limit. |
 | `ANJI-E033` | Could not store the selected backup sections. |
+| `ANJI-E034` | The server did not confirm a complete response. |
+| `ANJI-E035` | The editor did not provide a complete, consistent document and selection. |
+| `ANJI-E036` | The editor changed or refused the requested replacement. |
+| `ANJI-E037` | Could not recover the data saved before an interrupted import. |
+| `ANJI-E038` | The bundled layout dictionary could not be loaded. |
+| `ANJI-E039` | Could not save manual changes to keyboard settings. |
+| `ANJI-E040` | New words exceed the personal dictionary indexing limit. |
+| `ANJI-E041` | The configured server requires local network access on this device. |
+| `ANJI-E042` | The resulting document would be too large for a verified undo. |
+| `ANJI-E043` | The editor did not confirm the resulting text and cursor after a change. |
 | `ANJI-E003` | Deprecated. Runtime dictionary downloads were removed. |

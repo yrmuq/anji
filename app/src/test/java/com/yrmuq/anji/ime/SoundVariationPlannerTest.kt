@@ -1,6 +1,7 @@
 package com.yrmuq.anji.ime
 
 import com.yrmuq.anji.core.layout.KeyAction
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -9,6 +10,24 @@ import org.junit.Test
 import kotlin.random.Random
 
 class SoundVariationPlannerTest {
+
+    @Test
+    fun previewWaitsForTheRequestedSampleAndPlaysAtMostOnceWhileOpen() {
+        val preview = PendingSoundPreview()
+        val first = SoundPlayParams(1, 0.1f, 0.1f, 1f)
+        val latest = SoundPlayParams(2, 0.8f, 0.8f, 1f)
+        preview.request(41, first)
+        assertNull(preview.take(40))
+        assertEquals(first, preview.take(41))
+        assertNull(preview.take(41))
+        preview.request(42, first)
+        preview.request(43, latest)
+        assertNull(preview.take(42))
+        assertEquals(latest, preview.take(43))
+        preview.request(44, latest)
+        preview.cancel()
+        assertNull(preview.take(44))
+    }
 
     @Test
     fun avoidsBackToBackSampleRepeatsAndAppliesStereoPanAndCooldown() {

@@ -19,10 +19,17 @@ class DictionaryRepository(context: Context) {
         private val BUNDLED_LOCALES = listOf("ru", "en")
     }
 
+    fun cached(locale: String): TrieDictionary? = loadedCache[locale]
+
+    private val lastFailures = HashMap<String, Long>()
+
+    @Synchronized
     fun getDictionary(locale: String): TrieDictionary? {
         val loc = locale.lowercase()
         loadedCache[loc]?.let { return it }
 
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (lastFailures[loc]?.let { now - it < 60_000L } == true) return null
         val assetPath = "dictionaries/main_$loc.dict"
         return try {
             appContext.assets.open(assetPath).use { stream ->
@@ -31,6 +38,7 @@ class DictionaryRepository(context: Context) {
                 loadedCache[loc] = it
             }
         } catch (_: Exception) {
+            lastFailures[loc] = now
             null
         }
     }

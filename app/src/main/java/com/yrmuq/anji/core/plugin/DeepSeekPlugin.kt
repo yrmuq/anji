@@ -50,17 +50,40 @@ sealed interface PluginTriggerAction {
     data object Unavailable : PluginTriggerAction
 }
 
-data class PluginTextTarget(
-    val textToProcess: String,
-    val isSelectionOnly: Boolean,
-    val originalFullOrSelectedText: String,
-)
+/** An editor snapshot must agree with the independent cursor and selection reads. */
+internal data class PluginDocument(val text: String, val start: Int, val end: Int) {
+    val from get() = if (start == end) 0 else start
+    val to get() = if (start == end) text.length else end
+    val target get() = text.substring(from, to)
 
-data class LastPluginReplacement(
-    val originalText: String,
-    val replacedText: String,
-    val wasSelectionOnly: Boolean,
-)
+    fun fits(result: String, removed: Int = to - from) = result.length <= LIMIT - text.length + removed
+
+    fun replacedBy(result: String): PluginDocument {
+        require(fits(result))
+        val cursor = from + result.length
+        return PluginDocument(text.replaceRange(from, to, result), cursor, cursor)
+    }
+
+    companion object {
+        const val LIMIT = 65536
+
+        fun verified(
+            text: String, offset: Int, first: Int, last: Int,
+            selected: String?, before: String?, after: String?,
+        ): PluginDocument? {
+            val lo = minOf(first, last)
+            val hi = maxOf(first, last)
+            if (offset != 0 || text.length > LIMIT || lo < 0 || hi > text.length) return null
+            if (text.substring(lo, hi) != selected.orEmpty()) return null
+            if (before != text.substring(0, lo) || after != text.substring(hi)) return null
+            return PluginDocument(text, lo, hi)
+        }
+    }
+}
+
+internal data class LastPluginReplacement(val original: PluginDocument, val result: String) {
+    val expected = original.replacedBy(result)
+}
 
 interface KeyboardPlugin {
     val id: String
@@ -72,6 +95,8 @@ interface KeyboardPlugin {
 class DeepSeekPlugin(
     private val configProvider: () -> DeepSeekConfig,
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .followRedirects(false)
+        .callTimeout(60, TimeUnit.SECONDS)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
@@ -97,28 +122,13 @@ class DeepSeekPlugin(
         }
     }
 
-    fun selectTextTarget(selectedText: String?, fullFieldText: String?): PluginTextTarget? {
-        if (!selectedText.isNullOrEmpty()) {
-            return PluginTextTarget(
-                textToProcess = selectedText,
-                isSelectionOnly = true,
-                originalFullOrSelectedText = selectedText,
-            )
-        }
-        if (!fullFieldText.isNullOrEmpty()) {
-            return PluginTextTarget(
-                textToProcess = fullFieldText,
-                isSelectionOnly = false,
-                originalFullOrSelectedText = fullFieldText,
-            )
-        }
-        return null
-    }
+    fun cancelRequests() = httpClient.dispatcher.cancelAll()
 
     fun execute(
         inputText: String,
         preset: PromptPreset,
         isSensitiveField: Boolean,
+        config: DeepSeekConfig = configProvider(),
     ): String {
         if (isSensitiveField) {
             throw AnjiException(
@@ -126,7 +136,7 @@ class DeepSeekPlugin(
                 "DeepSeek plugin is blocked in password or sensitive fields",
             )
         }
-        val cfg = configProvider()
+        val cfg = config
         if (!cfg.isConfigured) {
             throw AnjiException(
                 AnjiErrorCode.DEEPSEEK_NOT_CONFIGURED,
@@ -151,14 +161,17 @@ class DeepSeekPlugin(
         }
 
         response.use { resp ->
-            val bodyText = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
                 throw AnjiException(
                     AnjiErrorCode.DEEPSEEK_HTTP,
                     "DeepSeek server returned HTTP ${resp.code}",
                 )
             }
-            return parseCompletionText(bodyText)
+            val source = resp.body.source()
+            if (source.request(2L * 1024 * 1024 + 1)) {
+                throw AnjiException(AnjiErrorCode.DEEPSEEK_LIMIT, "Response too large")
+            }
+            return parseCompletionText(resp.body.string())
         }
     }
 
@@ -194,9 +207,15 @@ class DeepSeekPlugin(
                 throw AnjiException(AnjiErrorCode.DEEPSEEK_NO_CHOICES, "Server returned no choices")
             }
             val first = choices.optJSONObject(0)
-            val content = first?.optJSONObject("message")?.optString("content", "")?.trim().orEmpty()
+            if (first != null && first.has("finish_reason") && first.optString("finish_reason") != "stop") {
+                throw AnjiException(AnjiErrorCode.DEEPSEEK_INCOMPLETE, "Incomplete response")
+            }
+            val content = (first?.optJSONObject("message")?.opt("content") as? String)?.trim().orEmpty()
             if (content.isEmpty()) {
                 throw AnjiException(AnjiErrorCode.DEEPSEEK_EMPTY, "Server returned empty completion text")
+            }
+            if (first?.opt("finish_reason") != "stop") {
+                throw AnjiException(AnjiErrorCode.DEEPSEEK_INCOMPLETE, "Missing completion status")
             }
             return content
         }

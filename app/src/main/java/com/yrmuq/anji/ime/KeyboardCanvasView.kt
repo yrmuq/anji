@@ -3,6 +3,15 @@ package com.yrmuq.anji.ime
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Rect
+import android.os.Bundle
+import android.view.KeyEvent
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.core.view.ViewCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
+import androidx.customview.widget.ExploreByTouchHelper
+import com.yrmuq.anji.R
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -132,6 +141,8 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
     interface Listener {
         fun onKeyTap(spec: KeySpec, touchX: Float, touchY: Float, geometry: LayoutGeometry)
+        fun onVirtualKeyTap(key: KeyBounds, geometry: LayoutGeometry) =
+            onKeyTap(key.spec, key.centerX, key.centerY, geometry)
         fun onGlobeHold()
         fun onLongPressCharacter(output: String)
         fun onBackspaceRepeat(deleteWord: Boolean)
@@ -150,6 +161,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
     var shiftState: ShiftState = ShiftState.OFF
         set(value) {
             field = value
+            keysHelper.invalidateRoot()
             invalidate()
         }
     var enterKeyIcon: EnterKeyIcon = EnterKeyIcon.NEWLINE
@@ -169,6 +181,91 @@ class KeyboardCanvasView @JvmOverloads constructor(
     var geometry: LayoutGeometry = LayoutGeometry(0f, 0f, emptyList())
         private set
 
+    private fun keyLabel(spec: KeySpec): String {
+        val label = when (spec.action) {
+            KeyAction.CHARACTER -> return displayLabelFor(spec)
+            KeyAction.BACKSPACE -> R.string.cd_backspace
+            KeyAction.LANGUAGE_SWITCH -> R.string.cd_language
+            KeyAction.SHIFT -> R.string.cd_shift
+            KeyAction.ENTER -> R.string.cd_enter
+            KeyAction.SPACE -> R.string.cd_space
+            KeyAction.SYMBOLS, KeyAction.SYMBOLS_MORE -> R.string.cd_symbols
+            KeyAction.LETTERS -> R.string.cd_letters
+        }
+        return context.getString(label)
+    }
+
+    private val alternatives = intArrayOf(R.id.key_alternative_1, R.id.key_alternative_2, R.id.key_alternative_3, R.id.key_alternative_4)
+    private val keysHelper = object : ExploreByTouchHelper(this) {
+        override fun getVirtualViewAt(x: Float, y: Float): Int {
+            val hit = geometry.findKeyAt(x, y) ?: return INVALID_ID
+            return geometry.keys.indexOf(hit)
+        }
+
+        override fun getVisibleVirtualViews(ids: MutableList<Int>) {
+            geometry.keys.indices.forEach { ids.add(it) }
+        }
+
+        override fun onPopulateNodeForVirtualView(id: Int, info: AccessibilityNodeInfoCompat) {
+            val key = geometry.keys.getOrNull(id)
+            if (key == null) {
+                info.contentDescription = ""
+                info.setBoundsInParent(Rect())
+                return
+            }
+            info.className = "android.widget.Button"
+            info.contentDescription = keyLabel(key.spec)
+            info.setBoundsInParent(Rect(key.left.toInt(), key.top.toInt(), key.right.toInt(), key.bottom.toInt()))
+            info.isClickable = true
+            info.addAction(AccessibilityNodeInfo.ACTION_CLICK)
+            if (key.spec.action == KeyAction.LANGUAGE_SWITCH) {
+                info.isLongClickable = true
+                info.addAction(AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                    AccessibilityNodeInfo.ACTION_LONG_CLICK, context.getString(R.string.cd_emoji),
+                ))
+            }
+            key.spec.longPressChars.forEachIndexed { index, text ->
+                info.addAction(AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                    alternatives[index], applyShiftToDisplay(text),
+                ))
+            }
+        }
+
+        override fun onPerformActionForVirtualView(id: Int, action: Int, args: Bundle?): Boolean {
+            val key = geometry.keys.getOrNull(id) ?: return false
+            val sink = listener ?: return false
+            when (action) {
+                AccessibilityNodeInfo.ACTION_CLICK -> {
+                    sink.onKeyFeedback(key.spec.action, key.centerX / width.coerceAtLeast(1))
+                    sink.onVirtualKeyTap(key, geometry)
+                    sendEventForVirtualView(id, AccessibilityEvent.TYPE_VIEW_CLICKED)
+                }
+                AccessibilityNodeInfo.ACTION_LONG_CLICK -> {
+                    if (key.spec.action != KeyAction.LANGUAGE_SWITCH) return false
+                    sink.onGlobeHold()
+                }
+                else -> {
+                    val choice = key.spec.longPressChars.getOrNull(alternatives.indexOf(action)) ?: return false
+                    sink.onLongPressCharacter(applyShiftToDisplay(choice))
+                }
+            }
+            return true
+        }
+    }
+
+    init {
+        ViewCompat.setAccessibilityDelegate(this, keysHelper)
+    }
+
+    override fun dispatchHoverEvent(event: MotionEvent) = keysHelper.dispatchHoverEvent(event) || super.dispatchHoverEvent(event)
+
+    override fun dispatchKeyEvent(event: KeyEvent) = keysHelper.dispatchKeyEvent(event) || super.dispatchKeyEvent(event)
+
+    override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+        keysHelper.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+    }
+
     private var pressedKey: KeyBounds? = null
     private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
     private var lastActiveX: Float = 0f
@@ -178,7 +275,6 @@ class KeyboardCanvasView @JvmOverloads constructor(
     private var longPressOriginKey: KeyBounds? = null
     private var downX: Float = 0f
     private var downY: Float = 0f
-    private var downTimeMs: Long = 0L
 
     private val density = resources.displayMetrics.density
     private val backspaceSwipe = BackspaceSwipeController(
@@ -223,7 +319,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
             backspaceRepeatCount++
             listener?.onBackspaceRepeat(deleteWord = backspaceRepeatCount > 8)
             val delay = if (backspaceRepeatCount > 8) 120L else 60L
-            handler.postDelayed(this, delay)
+            if (isBackspaceHold) handler.postDelayed(this, delay)
         }
     }
 
@@ -253,9 +349,9 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val measuredW = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
-        // Scale keyboard grid height directly from screen width using exact reference ratio (0.5167 * W).
-        val desiredH = (measuredW * LayoutBuilder.GRID_HEIGHT_RATIO).toInt().coerceAtLeast(1)
-        setMeasuredDimension(measuredW, desiredH)
+        val screenHeight = (resources.configuration.screenHeightDp * density).toInt()
+        val desiredH = LayoutBuilder.gridHeight(measuredW, screenHeight)
+        setMeasuredDimension(measuredW, resolveSize(desiredH, heightMeasureSpec))
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -269,6 +365,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
             totalWidth = width.toFloat(),
             totalHeight = height.toFloat(),
         )
+        keysHelper.invalidateRoot()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -276,7 +373,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
         bgPaint.color = palette.background
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
 
-        val w = width.toFloat().coerceAtLeast(1f)
+        val w = minOf(width.toFloat(), height / LayoutBuilder.GRID_HEIGHT_RATIO).coerceAtLeast(1f)
         val cornerRadius = w * LayoutBuilder.KEY_CORNER_RADIUS_RATIO
 
         for (kb in geometry.keys) {
@@ -491,8 +588,19 @@ class KeyboardCanvasView @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
-        cancelTimers()
+        cancelActiveTouch()
         super.onDetachedFromWindow()
+    }
+
+    fun cancelActiveTouch() {
+        cancelTimers()
+        backspaceSwipe.reset()
+        isBackspaceHold = false
+        pressedKey = null
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        longPressChoices = emptyList()
+        longPressOriginKey = null
+        invalidate()
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -505,6 +613,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
+                if (backspaceSwipe.isSwiping || isBackspaceHold || longPressChoices.isNotEmpty()) return true
                 // Fast two-thumb typing: commit the previous finger's key immediately when the second thumb lands.
                 val prevKey = pressedKey
                 if (prevKey != null &&
@@ -538,7 +647,8 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
                 val key = pressedKey
                 if (key != null && key.spec.action == KeyAction.BACKSPACE) {
-                    val newCount = backspaceSwipe.onTouchMove(x)
+                    if (isBackspaceHold) return true
+                    val newCount = backspaceSwipe.onTouchMove(x) { listener?.onBackspaceSwipeAvailableChars() ?: 0 }
                     if (backspaceSwipe.isSwiping) {
                         cancelTimers()
                         isBackspaceHold = false
@@ -576,7 +686,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
             MotionEvent.ACTION_POINTER_UP -> {
                 val liftedId = event.getPointerId(actionIndex)
                 if (liftedId == activePointerId) {
-                    finishActivePointerTouch(event.getX(actionIndex), event.getY(actionIndex), event.eventTime)
+                    finishActivePointerTouch(event.getX(actionIndex), event.getY(actionIndex))
                 }
                 return true
             }
@@ -584,23 +694,14 @@ class KeyboardCanvasView @JvmOverloads constructor(
             MotionEvent.ACTION_UP -> {
                 val liftedId = event.getPointerId(actionIndex)
                 if (liftedId == activePointerId || activePointerId == MotionEvent.INVALID_POINTER_ID) {
-                    finishActivePointerTouch(event.getX(actionIndex), event.getY(actionIndex), event.eventTime)
+                    finishActivePointerTouch(event.getX(actionIndex), event.getY(actionIndex))
                 }
                 return true
             }
 
             MotionEvent.ACTION_CANCEL -> {
-                cancelTimers()
-                if (backspaceSwipe.isSwiping) {
-                    backspaceSwipe.reset()
-                    listener?.onBackspaceSwipeSelectionChanged(0)
-                }
-                isBackspaceHold = false
-                pressedKey = null
-                activePointerId = MotionEvent.INVALID_POINTER_ID
-                longPressChoices = emptyList()
-                longPressOriginKey = null
-                invalidate()
+                if (backspaceSwipe.isSwiping) listener?.onBackspaceSwipeCommit(0)
+                cancelActiveTouch()
                 return true
             }
         }
@@ -619,7 +720,6 @@ class KeyboardCanvasView @JvmOverloads constructor(
         downY = y
         lastActiveX = x
         lastActiveY = y
-        downTimeMs = event.eventTime
 
         val key = geometry.findKeyAt(x, y)
         pressedKey = key
@@ -627,8 +727,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
             val xRatio = if (width > 0) (key.centerX / width.toFloat()).coerceIn(0f, 1f) else 0.5f
             listener?.onKeyFeedback(key.spec.action, xRatio)
             if (key.spec.action == KeyAction.BACKSPACE) {
-                val available = listener?.onBackspaceSwipeAvailableChars() ?: 200
-                backspaceSwipe.onTouchDown(x, available)
+                backspaceSwipe.onTouchDown(x)
                 handler.postDelayed(longPressRunnable, 380L)
             } else if (key.spec.action == KeyAction.LANGUAGE_SWITCH || key.spec.longPressChars.isNotEmpty()) {
                 handler.postDelayed(longPressRunnable, 340L)
@@ -637,7 +736,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
         invalidate()
     }
 
-    private fun finishActivePointerTouch(x: Float, y: Float, eventTime: Long) {
+    private fun finishActivePointerTouch(x: Float, y: Float) {
         cancelTimers()
         val key = pressedKey
         pressedKey = null
@@ -645,14 +744,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
         if (key != null && key.spec.action == KeyAction.BACKSPACE) {
             if (backspaceSwipe.isSwiping) {
-                val count = backspaceSwipe.onTouchUp()
-                if (count > 0) {
-                    listener?.onBackspaceSwipeCommit(count)
-                } else if (eventTime - downTimeMs < 260L) {
-                    listener?.onKeyTap(key.spec, x, y, geometry)
-                } else {
-                    listener?.onBackspaceSwipeCommit(0)
-                }
+                listener?.onBackspaceSwipeCommit(backspaceSwipe.onTouchUp())
             } else if (!isBackspaceHold) {
                 backspaceSwipe.reset()
                 listener?.onKeyTap(key.spec, x, y, geometry)

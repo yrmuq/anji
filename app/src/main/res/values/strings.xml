@@ -103,8 +103,10 @@
 
     <string name="ime_undo_plugin">Undo</string>
     <string name="ime_word_saved">Saved: %1$s</string>
-    <string name="ime_word_removed">Removed: %1$s</string>
-    <string name="ime_swipe_delete_count">Delete %1$d chars</string>
+    <plurals name="ime_swipe_delete_count">
+        <item quantity="one">Delete %1$d char</item>
+        <item quantity="other">Delete %1$d chars</item>
+    </plurals>
     <string name="ime_plugin_no_text">No text (%1$s)</string>
     <string name="ime_plugin_error">DeepSeek: error (%1$s)</string>
     <string name="toast_error_code">Operation failed (%1$s)</string>
@@ -126,4 +128,49 @@
         <item>Symbols</item>
         <item>Flags</item>
     </string-array>
+    <string name="insert_result">Insert result</string>
+    <string name="editor_read_failed">Cannot verify the text and selection. Nothing sent (%1$s)</string>
+    <string name="editor_changed">Cannot replace text here. Check the cursor and selection (%1$s)</string>
+    <string name="incomplete_result">Incomplete response. Original text kept (%1$s)</string>
+    <string name="backup_history">Learned word pairs</string>
+    <string name="backup_history_warning">Word pairs can reveal parts of messages. Keep this file private.</string>
+    <string name="clear_history">Clear learned word pairs</string>
+    <string name="confirm_history">Forget learned word pairs? Saved words will stay.</string>
+    <string name="history_cleared">Learned word pairs cleared</string>
+    <string name="required_field">Fill in this field</string>
+    <string name="single_token">Enter one word or shortcut without spaces</string>
+    <string name="duplicate_trigger">This shortcut already exists</string>
+    <string name="cd_not_checked">Update check unavailable</string>
+    <string name="cd_space">Space</string>
+    <string name="cd_enter">Enter</string>
+    <string name="cd_shift">Shift</string>
+    <string name="cd_backspace">Backspace</string>
+    <string name="cd_language">Switch language</string>
+    <string name="cd_symbols">Symbols</string>
+    <string name="cd_letters">Letters</string>
+    <string name="cd_emoji">Open emoji</string>
+    <string name="percent_value">%1$d%%</string>
+    <string name="list_count">Matches %1$d · %2$d/%3$d</string>
+    <string name="more_items">Show more</string>
+    <string name="entry_label">%1$s [%2$s]</string>
+    <string name="storage_unavailable">Cannot load saved data. Originals are protected (%1$s)</string>
+    <string name="save_failed">Could not save changes (%1$s)</string>
+    <string name="language_unavailable">Dictionary unavailable. Corrections are paused (%1$s)</string>
+    <string name="word_limit">Use up to %1$d characters</string>
+    <string name="dev_version">%1$s · compared with stable</string>
+    <string name="history_excluded">Word pairs that will be left out of history (%1$d)</string>
+    <string name="history_migrated">Word pairs over the limit (%1$d) were saved separately on this device.</string>
+    <string name="backup_excluded">Could not read %1$s. You can import the other sections.</string>
+    <string name="rule_disabled">Edit this shortcut to enable it</string>
+    <string name="rule_backup_warning">Older invalid shortcuts (%1$d) will stay disabled.</string>
+    <string name="local_title">Local network access</string>
+    <string name="local_explanation">Anji needs permission to reach your configured DeepSeek server on this network. Public servers still work without it.</string>
+    <string name="local_allowed">Local network access enabled</string>
+    <string name="local_unavailable">Local servers are unavailable. Allow local network access here or in Android settings. Public servers still work.</string>
+    <string name="local_request">Allow local access</string>
+    <string name="local_settings">Open Android settings</string>
+    <string name="local_error">Allow local access in Anji settings to reach this server (%1$s)</string>
+    <string name="result_too_long">The result would exceed the undo limit. Original kept (%1$s)</string>
+    <string name="result_unconfirmed">The editor did not confirm the change. Check the text (%1$s)</string>
+    <string name="dictionary_limit">Dictionary size limit reached (%1$s)</string>
 </resources>

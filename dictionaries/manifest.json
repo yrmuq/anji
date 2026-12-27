@@ -3,6 +3,12 @@
   "branch": "main",
   "revision": "ff0cd52be8d9530200fefe8b296c53d4f662091e",
   "rawBaseUrl": "https://codeberg.org/Helium314/aosp-dictionaries/raw/commit",
+  "checksums": {
+    "ff0cd52be8d9530200fefe8b296c53d4f662091e": {
+      "main_en.dict": "2726c2741ae6a52f8b12204c5d8d7e63bf5f6930cc794adb6c4f285e1fa912d0",
+      "main_ru.dict": "806243bb3b799ef89c3aa1a147b5d12d2ec19271c6b3c0bbff7147af14c14c01"
+    }
+  },
   "bundled": [
     {
       "locale": "ru",

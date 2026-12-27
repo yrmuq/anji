@@ -17,6 +17,7 @@ import java.io.InputStream
 internal enum class BackupSection(val key: String) {
     REPLACEMENTS("replacements"),
     DICTIONARY("dictionary"),
+    HISTORY("wordHistory"),
     PLUGINS("plugins"),
     APP("app"),
     TOUCH("touch"),
@@ -35,10 +36,31 @@ internal fun serializeWordReplacements(rules: List<WordReplacementRule>) = JSONA
 internal class AnjiBackup(
     val sections: Set<BackupSection>,
     private val settings: KeyboardSettings,
-    val dictionary: String? = null,
+    dictionary: String? = null,
     val touch: String? = null,
     val recent: List<String> = emptyList(),
+    private val payload: JSONObject? = dictionary?.let { JSONObject(it) },
+    val skipped: Set<BackupSection> = emptySet(),
+    val droppedPairs: Int = 0,
 ) {
+    val invalidRuleCount get() = settings.invalidRuleIds.size
+    val dictionary: String? get() = payload?.toString()
+
+    fun dictionaryFor(current: PersonalDictionary, selected: Set<BackupSection>): PersonalDictionary {
+        val words = BackupSection.DICTIONARY in selected
+        val history = BackupSection.HISTORY in selected
+        val merged = if (words) wordsOnly() else current.exportObject(includeHistory = false)
+        val pairs = if (history) requireNotNull(payload).getJSONObject("bigrams")
+            else current.exportObject(includeWords = false).getJSONObject("bigrams")
+        return PersonalDictionary().apply { importObject(merged.put("bigrams", pairs)) }
+    }
+
+    private fun wordsOnly() = requireNotNull(payload).let {
+        JSONObject().put("schemaVersion", it.getInt("schemaVersion"))
+            .put("words", it.getJSONArray("words")).put("blocked", it.getJSONObject("blocked"))
+            .put("bigrams", JSONObject())
+    }
+
     fun settingsFor(current: KeyboardSettings, selected: Set<BackupSection>): KeyboardSettings {
         require(selected.isNotEmpty() && sections.containsAll(selected))
         return (if (BackupSection.APP in selected) settings else current).copy(
@@ -51,8 +73,15 @@ internal class AnjiBackup(
         require(sections.isNotEmpty())
         for (section in sections) {
             val value = when (section) {
-                BackupSection.REPLACEMENTS -> serializeWordReplacements(settings.wordReplacements)
-                BackupSection.DICTIONARY -> JSONObject(requireNotNull(dictionary))
+                BackupSection.REPLACEMENTS -> serializeWordReplacements(settings.wordReplacements).apply {
+                    // Inactive legacy entries stay editable and never shadow a working shortcut.
+                    for (i in 0 until length()) {
+                        val rule = getJSONObject(i)
+                        if (rule.getString("id") in settings.invalidRuleIds) rule.put("inactive", true)
+                    }
+                }
+                BackupSection.DICTIONARY -> wordsOnly()
+                BackupSection.HISTORY -> requireNotNull(payload).getJSONObject("bigrams")
                 BackupSection.PLUGINS -> with(settings.deepSeek) {
                     JSONObject().put("enabled", enabled).put("serverUrl", serverUrl)
                         .put("apiKey", apiKey).put("model", model).put("presets", serializePresets(presets))
@@ -75,6 +104,8 @@ internal class AnjiBackup(
         val bytes = JSONObject().put("format", "anji").put("version", 1)
             .put("sections", contents()).toString().toByteArray(Charsets.UTF_8)
         checkSize(bytes.size)
+        // Imported state can predate today's validators. Never report an unreadable export as saved.
+        read(bytes.inputStream())
         return bytes
     }
 
@@ -85,7 +116,11 @@ internal class AnjiBackup(
             }
         }
 
-        fun read(input: InputStream): AnjiBackup {
+        fun read(input: InputStream) = read(input, allowPartial = false)
+
+        fun readAvailable(input: InputStream) = read(input, allowPartial = true)
+
+        private fun read(input: InputStream, allowPartial: Boolean): AnjiBackup {
             val data = ByteArrayOutputStream()
             val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
             while (true) {
@@ -100,7 +135,29 @@ internal class AnjiBackup(
                 val root = parser.nextValue() as JSONObject
                 require(parser.nextClean() == 0.toChar())
                 require(root.get("format") == "anji" && root.get("version") == 1)
-                return decode(root.getJSONObject("sections"))
+                val data = root.getJSONObject("sections")
+                if (!allowPartial) return decode(data)
+                require(data.keys().asSequence().all { name -> BackupSection.entries.any { it.key == name } })
+                return try {
+                    decode(data, migrate = true)
+                } catch (_: Exception) {
+                    // A broken section cannot authorize replacing that section with empty defaults.
+                    val skipped = linkedSetOf<BackupSection>()
+                    val valid = JSONObject()
+                    for (section in BackupSection.entries) {
+                        if (!data.has(section.key)) continue
+                        val single = JSONObject().put(section.key, data.get(section.key))
+                        try {
+                            decode(single, migrate = true)
+                            valid.put(section.key, data.get(section.key))
+                        } catch (_: Exception) {
+                            skipped.add(section)
+                        }
+                    }
+                    decode(valid, migrate = true, skipped = skipped)
+                }
+            } catch (e: AnjiException) {
+                throw AnjiException(AnjiErrorCode.BACKUP_FORMAT, "Invalid Anji backup", e)
             } catch (e: Exception) {
                 throw AnjiException(AnjiErrorCode.BACKUP_FORMAT, "Invalid Anji backup", e)
             } catch (e: StackOverflowError) {
@@ -108,9 +165,22 @@ internal class AnjiBackup(
             }
         }
 
-        private fun decode(data: JSONObject): AnjiBackup {
+        private fun decode(
+            data: JSONObject,
+            migrate: Boolean = false,
+            skipped: Set<BackupSection> = emptySet(),
+        ): AnjiBackup {
             val sections = BackupSection.entries.filterTo(linkedSetOf()) { data.has(it.key) }
             require(sections.isNotEmpty() && sections.size == data.length())
+            // Earlier Anji files bundled learned context with manually saved words.
+            data.optJSONObject("dictionary")?.let { dict ->
+                val history = dict.getJSONObject("bigrams")
+                if (history.length() > 0) {
+                    require(sections.add(BackupSection.HISTORY))
+                    data.put(BackupSection.HISTORY.key, history)
+                    dict.put("bigrams", JSONObject())
+                }
+            }
             var settings = KeyboardSettings()
             data.optJSONObject(BackupSection.APP.key)?.let { app ->
                 settings = KeyboardSettings(
@@ -134,7 +204,7 @@ internal class AnjiBackup(
                     presets = List(presets.length()) { i ->
                         val item = presets.getJSONObject(i)
                         PromptPreset(item.getString("id"), item.getString("name"), item.getString("prompt"))
-                            .also { require(it.id.isNotBlank() && (it.name.isNotBlank() || it.prompt.isNotBlank())) }
+                            .also { require(it.id.isNotBlank() && it.name.isNotBlank() && it.prompt.isNotBlank()) }
                     },
                 ))
             }
@@ -144,10 +214,26 @@ internal class AnjiBackup(
                     WordReplacementRule(item.getString("id"), item.getString("trigger"), item.getString("replacement"))
                         .also { require(it.id.isNotBlank() && it.trigger.isNotBlank() && it.replacement.isNotEmpty()) }
                 })
+                if (migrate) {
+                    for (i in 0 until rules.length()) {
+                        val rule = rules.getJSONObject(i)
+                        if (!rule.has("inactive") && rule.getString("id") in settings.invalidRuleIds) {
+                            rule.put("inactive", true)
+                        }
+                    }
+                }
             }
+            require(settings.deepSeek.presets.distinctBy { it.id }.size == settings.deepSeek.presets.size)
+            val rules = settings.wordReplacements
+            require(rules.distinctBy { it.id }.size == rules.size)
             val dictionary = data.optJSONObject(BackupSection.DICTIONARY.key)?.let {
-                PersonalDictionary().apply { importJson(it.toString(), merge = false) }.exportJson()
+                val parsed = PersonalDictionary().apply { importObject(it) }
+                parsed.exportObject()
             }
+            val history = data.optJSONObject(BackupSection.HISTORY.key)
+            val dropped = if (history == null) 0 else PersonalDictionary().droppedPairCount(history)
+            val payload = if (history == null) dictionary else
+                (dictionary ?: PersonalDictionary().exportObject()).put("bigrams", history)
             val touch = data.optJSONObject(BackupSection.TOUCH.key)?.let {
                 AdaptiveTouchProfile().apply { importJson(it.toString()) }.exportJson()
             }
@@ -157,17 +243,23 @@ internal class AnjiBackup(
                     require(list.distinct().size == list.size && list.all { it.isNotBlank() && it.none(Char::isWhitespace) })
                 }
             }.orEmpty()
-            val backup = AnjiBackup(sections, settings, dictionary, touch, recent)
+            val backup = AnjiBackup(
+                sections, settings, touch = touch, recent = recent, payload = payload,
+                skipped = skipped, droppedPairs = dropped,
+            )
             // Local readers tolerate malformed entries. Reject any lossy conversion before replacing live data.
             require(sameValues(data, backup.contents()))
             return backup
         }
 
         private fun sameValues(a: Any?, b: Any?): Boolean = when {
+            a === b -> true
             a is JSONObject && b is JSONObject -> a.length() == b.length() &&
                 a.keys().asSequence().all { b.has(it) && sameValues(a.get(it), b.get(it)) }
             a is JSONArray && b is JSONArray -> a.length() == b.length() &&
                 (0 until a.length()).all { sameValues(a.get(it), b.get(it)) }
+            a is Long && b is Int -> a == b.toLong()
+            a is Int && b is Long -> a.toLong() == b
             else -> a == b
         }
     }

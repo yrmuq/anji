@@ -13,6 +13,40 @@ class WordReplacementsTest {
     )
 
     @Test
+    fun replacementRequiresTwoBoundariesAndNoSelection() {
+        fun match(text: String, cursor: Int, end: Int = cursor, offset: Int = 0): String? {
+            val window = requireNotNull(EditorWindow.read(text, offset, cursor, end, 4, 1))
+            return WordReplacementMatcher.matchAtCursor(window, rules)?.replacement
+        }
+        assertEquals("user@example.com", match("@@", 2))
+        assertEquals("On my way!", match("go omw next", 6))
+        assertEquals("On my way!", match(" OMW", 4, offset = 19))
+        assertNull(match("omword", 3))
+        assertNull(match("omw text", 3, 5))
+        assertNull(match("omw", 3, offset = 10))
+        assertNull(match("test@@", 6))
+        assertNull(match("@@example", 2))
+    }
+
+    @Test
+    fun editorReadRejectsMissingTextInvalidPositionsAndDifferentSelections() {
+        assertNull(EditorWindow.read(null, 0, 0, 0, 1, 1))
+        assertNull(EditorWindow.read("abc", -1, 0, 0, 1, 1))
+        assertNull(EditorWindow.read("abc", 0, 4, 4, 1, 1))
+        assertNull(EditorWindow.read("abc", Int.MAX_VALUE, 2, 2, 1, 1))
+        val origin = requireNotNull(EditorWindow.read("абвгд", 30, 4, 4, 4, 1))
+        val selection = requireNotNull(EditorWindow.read("абвгд", 30, 2, 4, 4, 1))
+        assertEquals(34, origin.start)
+        assertEquals(true, selection.selects(32, "вг"))
+        assertEquals(true, selection.matchesSwipe(origin, 2))
+        assertEquals(true, origin.matchesSwipe(origin, 0))
+        assertEquals(false, selection.copy(selection = "аа").matchesSwipe(origin, 2))
+        assertEquals(false, selection.copy(start = 4).matchesSwipe(origin, 2))
+        assertEquals(false, selection.copy(after = "е").matchesSwipe(origin, 2))
+        assertEquals(false, selection.matchesSwipe(origin, 1))
+    }
+
+    @Test
     fun matchesSymbolAndWordTriggersCaseInsensitivelyWithExactOutput() {
         val emailAtStart = WordReplacementMatcher.matchTokenBeforeCursor("@@", rules)
         assertEquals(WordReplacementMatch("@@", "user@example.com"), emailAtStart)

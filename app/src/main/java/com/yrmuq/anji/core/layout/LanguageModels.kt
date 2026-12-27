@@ -61,15 +61,23 @@ data class LayoutGeometry(
         if (charKeys.isEmpty()) 120f else charKeys.map { it.height }.average().toFloat()
     }
 
+    // The correction search looks up the same letters thousands of times.
+    // Index frequent alphabets directly so Cyrillic chars do not require boxing.
+    private val letterKeys: Array<KeyBounds?> by lazy {
+        arrayOfNulls<KeyBounds>(0x500).also { indexed ->
+            for ((ch, key) in charKeyMap) {
+                if (ch.code < indexed.size) indexed[ch.code] = key
+                for (variant in key.spec.longPressChars) {
+                    val letter = variant.singleOrNull()?.lowercaseChar() ?: continue
+                    if (letter.isLetter() && letter.code < indexed.size) indexed[letter.code] = key
+                }
+            }
+        }
+    }
+
     fun keyForChar(ch: Char): KeyBounds? {
         val lower = ch.lowercaseChar()
-        charKeyMap[lower]?.let { return it }
-        // Russian ё lives as long-press on е and ъ on ь when not separate; map spatially to host key
-        return when (lower) {
-            'ё' -> charKeyMap['е']
-            'ъ' -> charKeyMap['ь']
-            else -> null
-        }
+        return if (lower.code < 0x500) letterKeys[lower.code] else charKeyMap[lower]
     }
 
     fun findKeyAt(x: Float, y: Float): KeyBounds? {
@@ -121,6 +129,9 @@ interface LanguagePack {
 
 object LayoutBuilder {
     // Exact ratios measured from 1080px reference keyboard screenshots
+    fun gridHeight(width: Int, screenHeight: Int): Int =
+        minOf(width * GRID_HEIGHT_RATIO, screenHeight * 0.48f).toInt().coerceAtLeast(1)
+
     const val OUTER_MARGIN_X_RATIO = 18f / 1080f        // 0.0167 * W
     const val KEY_GAP_X_RATIO = 12f / 1080f             // 0.0111 * W
     const val ROW_HEIGHT_RATIO = 121.5f / 1080f         // 0.1125 * W
@@ -192,7 +203,7 @@ object LayoutBuilder {
             KeySpec("⌫", action = KeyAction.BACKSPACE, weight = 1.564f),
         ),
         listOf(
-            KeySpec("АБВ", action = KeyAction.LETTERS, weight = 1.564f),
+            KeySpec(if (langLabel == "RU") "ABC" else "АБВ", action = KeyAction.LETTERS, weight = 1.564f),
             KeySpec(",", weight = 1.0f),
             KeySpec(langLabel, action = KeyAction.LANGUAGE_SWITCH, weight = 1.0f),
             KeySpec(" ", action = KeyAction.SPACE, weight = 4.372f),
@@ -211,7 +222,7 @@ object LayoutBuilder {
             KeySpec("⌫", action = KeyAction.BACKSPACE, weight = 1.564f),
         ),
         listOf(
-            KeySpec("АБВ", action = KeyAction.LETTERS, weight = 1.564f),
+            KeySpec(if (langLabel == "RU") "ABC" else "АБВ", action = KeyAction.LETTERS, weight = 1.564f),
             KeySpec("<", weight = 1.0f),
             KeySpec(langLabel, action = KeyAction.LANGUAGE_SWITCH, weight = 1.0f),
             KeySpec(" ", action = KeyAction.SPACE, weight = 4.372f),
@@ -340,7 +351,7 @@ object EnglishLanguagePack : LanguagePack {
 
     override fun isWordChar(ch: Char): Boolean {
         val c = ch.lowercaseChar()
-        return c in 'a'..'z' || c == '\'' || c == '-'
+        return c in 'a'..'z' || c in "éèüúíïóöáäßçñ" || c == '\'' || c == '-'
     }
 }
 

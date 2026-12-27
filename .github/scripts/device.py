@@ -101,6 +101,10 @@ def scroll_to(text):
 
 
 def capture_keyboard_strip(theme):
+    def typed():
+        return next(n.get('text', '').casefold() for n in screen().iter()
+                    if n.get('class') == 'android.widget.EditText')
+
     # Tap a nonsense word on the Pixel 6 keyboard, then capture the count before release.
     shell('input tap 350 1745; input tap 732 1745; input tap 350 1745; input tap 732 1745')
     time.sleep(0.1)
@@ -108,12 +112,25 @@ def capture_keyboard_strip(theme):
         capture('save-typing')
     time.sleep(0.9)
     capture('save-word-' + theme)
+    assert typed() == 'кшкш', 'Unexpected keyboard input'
     with sp.Popen(['adb', 'shell', 'input swipe 1000 2050 100 2050 1600']) as swipe:
         time.sleep(0.9)
         capture('delete-count-' + theme)
         assert swipe.wait(timeout=10) == 0
+    assert typed() in ('', 'search'), 'Swipe left did not delete the whole selection'
     if theme == 'light':
         capture_save_scenarios()
+    else:
+        shell('input keyevent BACK')
+        shell('wm user-rotation lock 1')
+        time.sleep(2)
+        tap(next(n for n in screen().iter() if n.get('class') == 'android.widget.EditText'))
+        time.sleep(1)
+        state = shell('dumpsys input_method')
+        assert 'mInputShown=true' in state or 'mIsInputViewShown=true' in state
+        capture('landscape')
+        shell('wm user-rotation lock 0')
+        time.sleep(2)
 
 
 def capture_save_scenarios():
@@ -147,7 +164,7 @@ def exercise_data(theme):
         tree = screen()
         button = label(tree, 'Экспорт')
         badge = next(n for n in tree.iter()
-                     if n.get('content-desc') in ('Последняя версия', 'Доступно обновление'))
+                     if n.get('content-desc') in ('Последняя версия', 'Доступно обновление', 'Обновления не проверены'))
         left, top, right, bottom = map(int, re.findall(r'\d+', badge.get('bounds')))
         assert right - left == bottom - top > 0, 'Clipped version badge'
     capture('data-' + theme)
@@ -159,6 +176,10 @@ def exercise_data(theme):
         shell('input keyevent BACK')
         return
     assert any('DeepSeek' in n.get('text', '') for n in tree.iter())
+    assert label(tree, 'Learned word pairs').get('checked') == 'false'
+    tap(label(tree, 'Select all'))
+    tree = screen()
+    assert label(tree, 'Learned word pairs').get('checked') == 'true'
     tap(label(tree, 'Select all'))
     tree = screen()
     assert label(tree, 'Export').get('enabled') == 'false'
@@ -171,6 +192,7 @@ def exercise_data(theme):
     path = '/sdcard/Download/anji-backup.json'
     backup = json.loads(shell('cat ' + path))
     assert set(backup['sections']) == {'dictionary'}
+    assert not backup['sections']['dictionary']['bigrams']
     words = backup['sections']['dictionary']['words']
     assert [w['word'] for w in words] == ['sunbeam']
     words[0]['word'] = 'moonlight'
@@ -196,6 +218,32 @@ def exercise_data(theme):
     start()
     saved = json.loads(shell('cat ' + root + '/files/personal_dictionary.json'))
     assert [w['word'] for w in saved['words']] == ['moonlight']
+    # Stop between replacing the dictionary and committing the rest of the import.
+    shell('am force-stop ' + app)
+    journal = root + '/files/restore.pending'
+    uid = shell('stat -c %u ' + root)
+    assert uid.isdigit()
+    backup['sections']['wordHistory'] = {}
+    sp.run(['adb', 'shell', 'cat > ' + journal], input=json.dumps(backup).encode(), check=True)
+    shell(f'chown {uid}:{uid} {journal} && restorecon {journal}')
+    sp.run(['adb', 'shell', 'cat > ' + root + '/files/personal_dictionary.json'],
+           input=b'{"schemaVersion":1,"words":[]}', check=True)
+    start()
+    assert shell('if [ -e ' + journal + ' ]; then echo pending; fi') == ''
+    saved = json.loads(shell('cat ' + root + '/files/personal_dictionary.json'))
+    assert [w['word'] for w in saved['words']] == ['moonlight']
+    print('Interrupted restore recovered the original dictionary', flush=True)
+    # Simulate termination after replacing a file without parsing its original contents.
+    shell('am force-stop ' + app)
+    dictionary = root + '/files/personal_dictionary.json'
+    rollback = {'transaction': 1, 'files': {'personal_dictionary.json': True},
+                'settings': {'vibration_strength': 61}}
+    sp.run(['adb', 'shell', 'cat > ' + journal], input=json.dumps(rollback).encode(), check=True)
+    shell(f'chown {uid}:{uid} {journal} && restorecon {journal} && mv {dictionary} {dictionary}.previous')
+    shell(f'echo damaged > {dictionary} && chown {uid}:{uid} {dictionary} && restorecon {dictionary}')
+    start()
+    assert shell('if [ -e ' + journal + ' ] || [ -e ' + dictionary + '.previous ]; then echo pending; fi') == ''
+    assert json.loads(shell('cat ' + dictionary)) == saved
     assert ET.fromstring(shell('cat '+prefs)).find("int[@name='vibration_strength']").get('value') == '61'
 
 
@@ -263,7 +311,11 @@ def exercise():
     for theme, mode in [('dark','yes'),('light','no')]:
         shell('cmd uimode night '+mode)
         start()
-        assert any(n.get('text')=='Appearance' for n in screen().iter())
+        tree = screen()
+        assert label(tree, 'Appearance') is not None
+        switch = next(n for n in tree.iter() if n.get('class') == 'android.widget.Switch'
+                      and n.get('content-desc') == 'Material You')
+        assert switch.get('checkable') == switch.get('checked') == 'true'
         capture('settings-'+theme)
         for _ in range(5):
             item=next((n for n in screen().iter() if n.get('text')=='My Dictionary'),None)
@@ -285,6 +337,11 @@ def exercise():
         print('Input method:',state,flush=True)
         assert shell('settings get secure default_input_method') == ime
         assert 'mInputShown=true' in state or 'mIsInputViewShown=true' in state
+        # The system may choose its English subtype when enabling the IME.
+        if ET.fromstring(shell('cat '+prefs)).findtext("string[@name='active_locale']", 'ru') == 'en':
+            shell('input tap 329 2180')
+            time.sleep(2)
+            assert ET.fromstring(shell('cat '+prefs)).findtext("string[@name='active_locale']") == 'ru'
         capture('screenshot-'+theme)
         capture_keyboard_strip(theme)
         shell('input keyevent BACK')

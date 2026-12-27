@@ -24,11 +24,12 @@ Anji is a Russian and English keyboard for Android. It uses the Android input me
 
 ## Features
 
-- Each layout has its own bundled dictionary. Corrections use nearby keys, word frequency and preceding text.
-- Saved words use the same typo correction as common words. Their weight grows with use. Anji also learns where you tap.
-- Word replacements expand short triggers into text such as an email address.
+- Each layout has its own bundled dictionary. You can save personal words up to 48 characters long. Corrections use nearby keys, word frequency and preceding text.
+- Saved words use the same typo correction as common words. Their weight grows with use. Anji also learns where you tap. Fields marked private by the app disable learning and recent emoji tracking.
+- Word replacements expand a single shortcut on Space. Autocorrection skips address fields, recognizable addresses, short all-caps abbreviations and words longer than 48 characters.
 - Light, dark and system themes support optional Material You colors. Sound and vibration have separate controls.
-- The optional DeepSeek plugin sends the selection to your configured server when you run a prompt. **With no selection it sends the entire field.** It is unavailable in password fields and other fields Anji identifies as sensitive. Settings checks GitHub for newer public releases.
+- The optional DeepSeek plugin sends the selection to your configured server when you run a prompt. **With no selection it sends the entire field.** It is unavailable in password fields and other fields Anji identifies as sensitive. Anji needs a complete, readable field of up to 65,536 characters both before and after the edit. The server must confirm a complete answer. If you edit the field while waiting, place the cursor where you want the answer and tap **Insert result**. Switching fields discards the pending result.
+- Settings checks GitHub for newer public releases. A gray dash means the check is pending or unavailable.
 
 ---
 
@@ -51,9 +52,9 @@ Anji is a Russian and English keyboard for Android. It uses the Android input me
 
 The first emoji tab keeps your 30 most recent choices on this device. When it is empty, the panel opens on Smileys. Password fields and apps that disable personalized learning leave the list unchanged. Search text stays inside the panel.
 
-Configure replacements under **Typing → Word replacements**. A trigger must stand alone. Matching ignores case and runs before autocorrection.
+Configure replacements under **Typing → Word replacements**. A trigger must stand alone with no text selected. Matching ignores case and runs before autocorrection. Explicit shortcuts also work in email and web address fields. To use a duplicate or multi-word shortcut from an older backup, edit it into a unique single token.
 
-Under **Plugins**, enter your server, API key and model, then add a prompt preset. A single preset runs immediately. With several presets, you choose one each time.
+Under **Plugins**, enter your server, API key and model, then add a prompt preset. A single preset runs immediately. With several presets, you choose one each time. On Android 17 and later, allow local network access in Anji settings if the server is on your local network. You can still use a public server after denying access.
 
 </details>
 
@@ -75,15 +76,19 @@ Install updates over the existing app to preserve settings and saved words. **An
 
 ### Transferring data
 
-Under **Data → Export**, select word replacements, your personal dictionary, plugin settings, app settings, touch adaptation or recent emoji. Save the selected sections in one JSON file (up to 8 MiB). **Plugin settings include the DeepSeek API key in plain text.** Keep the file private or deselect that section.
+Under **Data → Export**, select word replacements, your personal dictionary, plugin settings, app settings, touch adaptation, learned word pairs or recent emoji. Save the selected sections in one JSON file (up to 8 MiB). **Plugin settings include the DeepSeek API key in plain text.** Keep the file private or deselect that section.
 
-In the destination app, choose **Data → Import** and open the file. Only sections in the file appear. Each selected section replaces its existing data, even when the imported list is empty. Unselected sections stay unchanged. Both apps need the **Data** section to exchange backups. Dictionary-only files from the original **My Dictionary** screen are unsupported.
+**Learned word pairs** can include text you typed without adding it to your dictionary. The option starts unchecked when exporting. Clear these pairs in **My Dictionary** without deleting your saved words. When importing older Data backups, Anji separates word pairs from the dictionary so you can leave them out. Each language keeps up to 2,048 starting words with up to 24 continuations each. Anji shows how many pairs exceed the limits before you import them.
+
+Personal words from older backups stay in the list even when they exceed the correction limits. Anji uses up to 160,000 letters across both languages for personal corrections. At this limit, remove some entries before adding new ones.
+
+In the destination app, choose **Data → Import** and open the file. Anji lists the available sections and flags any it cannot read. Each selected section replaces its existing data, even when the imported list is empty. Unselected sections stay unchanged. If an import is interrupted, Anji restores the previous data on restart. Both apps need the **Data** section to exchange backups. Dictionary-only files from the original **My Dictionary** screen are unsupported.
 
 ---
 
 ## License & Attribution
 
-Anji is distributed under [GPL-3.0](LICENSE). See [third-party notices](https://github.com/yrmuq/anji/blob/dev/THIRD_PARTY_NOTICES.md) for sources and licensing details.
+Anji is distributed under [GPL-3.0](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for sources and licensing details.
 
 | Component | Upstream | License | Integration Details |
 |---|---|---|---|

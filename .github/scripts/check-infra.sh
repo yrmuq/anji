@@ -11,8 +11,18 @@ if not Path('app').is_dir():
     exit()
 root=Path('app/src/main')
 def strings(folder):
-    return {element.attrib['name']:re.findall(r'%\d+\$[ds]',element.text or '') for element in
-            ET.parse(root/'res'/folder/'strings.xml').getroot().findall('string')}
+    resources = ET.parse(root/'res'/folder/'strings.xml').getroot()
+    def placeholders(element):
+        return sorted(re.findall(r'%\d+\$[ds]', ''.join(element.itertext())))
+    formats = {('string', element.attrib['name']): placeholders(element)
+               for element in resources.findall('string')}
+    for plural in resources.findall('plurals'):
+        forms = {item.attrib['quantity']: placeholders(item) for item in plural}
+        required = {'one', 'other'} if folder == 'values' else {'one', 'few', 'many', 'other'}
+        assert required <= forms.keys() and len(forms) == len(plural), plural.attrib
+        assert all(args == forms['other'] for args in forms.values()), plural.attrib
+        formats['plurals', plural.attrib['name']] = forms['other']
+    return formats
 assert strings('values') == strings('values-ru'), 'Translation or format mismatch'
 codes=re.findall(r'ANJI-E\d+', (root/'java/com/yrmuq/anji/core/errors/AnjiError.kt').read_text())
 catalog=re.findall(r'ANJI-E\d+', Path('docs/errors.md').read_text())

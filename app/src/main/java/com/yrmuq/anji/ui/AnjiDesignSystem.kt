@@ -10,6 +10,11 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Bundle
+import android.view.KeyEvent
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import com.yrmuq.anji.R
 import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
@@ -157,6 +162,7 @@ enum class PillButtonVariant {
 }
 
 enum class VersionBadgeState {
+    UNKNOWN,
     UP_TO_DATE,
     UPDATE_AVAILABLE,
 }
@@ -203,9 +209,24 @@ class AnjiPillSwitch(
         setChecked(!isChecked, animate = true, notify = true)
     }
 
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.className = "android.widget.Switch"
+        info.isCheckable = true
+        @Suppress("DEPRECATION")
+        info.isChecked = isChecked
+    }
+
+    override fun onInitializeAccessibilityEvent(event: AccessibilityEvent) {
+        super.onInitializeAccessibilityEvent(event)
+        event.className = "android.widget.Switch"
+        event.isChecked = isChecked
+    }
+
     fun setChecked(checked: Boolean, animate: Boolean = false, notify: Boolean = false) {
         if (isChecked == checked && !animate) return
         isChecked = checked
+        sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
         animator?.cancel()
         val target = if (checked) 1f else 0f
         if (!animate) {
@@ -292,7 +313,7 @@ class AnjiCapsuleSlider(
     label: String,
     initialPercent: Int,
     private val minPercent: Int = 0,
-    private val onChanged: (Int) -> Unit,
+    private val onChanged: (Int, (Int) -> Unit) -> Unit,
     private val onReleasePreview: (Int) -> Unit,
 ) : LinearLayout(context) {
 
@@ -319,7 +340,7 @@ class AnjiCapsuleSlider(
             layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
         })
         valueLabel = TextView(context).apply {
-            text = "$valuePercent%"
+            text = context.getString(R.string.percent_value, valuePercent)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(palette.text)
@@ -327,7 +348,10 @@ class AnjiCapsuleSlider(
         metaRow.addView(valueLabel)
         addView(metaRow)
 
-        trackView = SliderTrackView(context)
+        trackView = SliderTrackView(context).apply {
+            isFocusable = true
+            contentDescription = label
+        }
         addView(
             trackView,
             LayoutParams(LayoutParams.MATCH_PARENT, dpI(38f)),
@@ -352,6 +376,58 @@ class AnjiCapsuleSlider(
         private val ballPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val rectF = RectF()
         private val ease = PathInterpolator(0.22f, 1f, 0.36f, 1f)
+
+        override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+            super.onInitializeAccessibilityNodeInfo(info)
+            info.className = "android.widget.SeekBar"
+            info.isScrollable = true
+            @Suppress("DEPRECATION")
+            info.rangeInfo = AccessibilityNodeInfo.RangeInfo.obtain(
+                AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_INT, minPercent.toFloat(), 100f, valuePercent.toFloat(),
+            )
+            info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS)
+            if (valuePercent < 100) info.addAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            if (valuePercent > minPercent) info.addAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+        }
+
+        override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean = when (action) {
+            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> step(valuePercent + 1)
+            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> step(valuePercent - 1)
+            AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id ->
+                arguments?.getFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, Float.NaN)
+                    ?.takeIf { it.isFinite() }?.let { step(it.roundToInt()) } ?: false
+            else -> super.performAccessibilityAction(action, arguments)
+        }
+
+        override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean = when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_PLUS -> step(valuePercent + 1)
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MINUS -> step(valuePercent - 1)
+            else -> super.onKeyDown(keyCode, event)
+        }
+
+        private fun commitValue() {
+            val attempted = valuePercent
+            onChanged(attempted) { previous ->
+                if (!isDragging && valuePercent == attempted) {
+                    valuePercent = previous.coerceIn(minPercent, 100)
+                    valueLabel.text = context.getString(R.string.percent_value, valuePercent)
+                    invalidate()
+                    sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_SELECTED)
+                }
+            }
+        }
+
+        private fun step(next: Int): Boolean {
+            val value = next.coerceIn(minPercent, 100)
+            if (value == valuePercent) return false
+            valuePercent = value
+            valueLabel.text = context.getString(R.string.percent_value, value)
+            commitValue()
+            onReleasePreview(value)
+            invalidate()
+            sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_SELECTED)
+            return true
+        }
 
         private fun normalizedFraction(): Float {
             val span = (100 - minPercent).coerceAtLeast(1)
@@ -411,7 +487,8 @@ class AnjiCapsuleSlider(
                     animateStretch(0f)
                     animateScale(1f)
                     if (wasDragging) {
-                        onReleasePreview(valuePercent)
+                        commitValue()
+                        if (event.actionMasked == MotionEvent.ACTION_UP) onReleasePreview(valuePercent)
                     }
                     return wasDragging
                 }
@@ -435,8 +512,7 @@ class AnjiCapsuleSlider(
                     animateStretch(0f)
                 }
                 valuePercent = pct
-                valueLabel.text = "$valuePercent%"
-                onChanged(valuePercent)
+                valueLabel.text = context.getString(R.string.percent_value, valuePercent)
                 invalidate()
             }
         }
@@ -554,6 +630,11 @@ class AnjiPillDropdown(
         }
     }
 
+    fun showSelection(index: Int) {
+        selectedIndex = index
+        valueText.text = options[index]
+    }
+
     private fun updateTriggerVisual() {
         val bg = GradientDrawable().apply {
             cornerRadius = dpF(999f)
@@ -601,8 +682,7 @@ class AnjiPillDropdown(
                 }
                 setOnClickListener {
                     if (idx != selectedIndex) {
-                        selectedIndex = idx
-                        valueText.text = options[idx]
+                        showSelection(idx)
                         onSelected(idx)
                     }
                     popup?.dismiss()
@@ -777,6 +857,12 @@ class AnjiVersionBadgeView(
         val r = (minOf(width, height) * 0.5f) - dpF(0.5f)
 
         when (badgeState) {
+            VersionBadgeState.UNKNOWN -> {
+                strokePaint.color = palette.muted
+                strokePaint.strokeWidth = dpF(2f)
+                canvas.drawCircle(cx, cy, r - dpF(1f), strokePaint)
+                canvas.drawLine(cx - r * 0.35f, cy, cx + r * 0.35f, cy, strokePaint)
+            }
             VersionBadgeState.UP_TO_DATE -> {
                 circlePaint.color = palette.success
                 canvas.drawCircle(cx, cy, r, circlePaint)
@@ -936,6 +1022,7 @@ object AnjiUiComponents {
             }
             if (multiline) {
                 minLines = 3
+                maxLines = 6
                 gravity = Gravity.TOP or Gravity.START
             } else {
                 isSingleLine = true

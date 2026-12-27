@@ -12,6 +12,13 @@ data class WordReplacementMatch(
 )
 
 object WordReplacementMatcher {
+    internal fun matchAtCursor(window: EditorWindow, rules: List<WordReplacementRule>): WordReplacementMatch? {
+        if (window.selection.isNotEmpty() || window.after.firstOrNull()?.isWhitespace() == false) return null
+        val match = matchTokenBeforeCursor(window.before, rules) ?: return null
+        if (window.start > window.before.length && match.matchedTrigger.length == window.before.length) return null
+        return match
+    }
+
     /**
      * Matches the contiguous non-whitespace token immediately before the cursor against
      * user-defined replacement rules (case-insensitive trigger match, exact replacement output).
