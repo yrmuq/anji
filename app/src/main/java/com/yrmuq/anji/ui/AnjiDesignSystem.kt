@@ -179,7 +179,6 @@ class AnjiPillSwitch(
     context: Context,
     private val palette: AnjiUiPalette,
     initialChecked: Boolean,
-    private val onCheckedChange: (Boolean) -> Unit,
 ) : View(context) {
 
     var isChecked: Boolean = initialChecked
@@ -198,15 +197,10 @@ class AnjiPillSwitch(
     init {
         isClickable = true
         isFocusable = true
-        setOnClickListener { toggle() }
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         setMeasuredDimension(dpI(46f), dpI(26f))
-    }
-
-    fun toggle() {
-        setChecked(!isChecked, animate = true, notify = true)
     }
 
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
@@ -223,7 +217,7 @@ class AnjiPillSwitch(
         event.isChecked = isChecked
     }
 
-    fun setChecked(checked: Boolean, animate: Boolean = false, notify: Boolean = false) {
+    fun setChecked(checked: Boolean, animate: Boolean = false) {
         if (isChecked == checked && !animate) return
         isChecked = checked
         sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
@@ -252,7 +246,6 @@ class AnjiPillSwitch(
                 start()
             }
         }
-        if (notify) onCheckedChange(checked)
     }
 
     override fun onDraw(canvas: Canvas) {

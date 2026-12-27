@@ -34,7 +34,8 @@
 - Keep the DeepSeek plugin button hidden and execution blocked in password or sensitive fields, and hide it whenever disabled or missing server URL, API key, model, or prompt presets; run immediately for a single preset and show an inline picker for multiple presets.
 
 - Require a complete editor snapshot for DeepSeek. Bind changes and undo to the originating field, text and selection. Offer manual insertion after an edit, discard on field change and require an explicit stop from the server. Keep both versions within 65,536 UTF-16 units so the result remains readable for undo.
-- Request local network access only for a local server or an explicit user action on Android 17+. Resolve domains on the current network and keep public servers usable after denial.
+- On Android 17+, keep the Local network switch below Prompt presets even when DeepSeek is off. Only a tap requests permission, directly through Android. Show the real grant state and open system settings for revocation or a blocked prompt.
+- Resolve server domains on the current network and keep public servers usable after denial.
 - Skip learning in sensitive fields and when the host disables it. Ignore reconstructed taps and automatic corrections for training. Keep addresses, short all-caps abbreviations, accented English input and tokens over 48 characters literal. Count long-press letters as word characters.
 - Limit learned context to 2,048 previous words per language with 24 followers each. Offer its own export option, off by default, and confirm clearing history separately. Accept existing Data backups by separating any embedded word pairs. Warn before excluding excess pairs. Preserve the original file during migration and recover interrupted imports before writing new data.
 - Keep old duplicate and multi-token shortcuts editable but inactive. Expand a complete trigger on Space only without a selection, including in address fields.

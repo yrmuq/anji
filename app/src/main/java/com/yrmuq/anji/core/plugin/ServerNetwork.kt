@@ -6,12 +6,11 @@ import java.net.InetAddress
 import java.net.UnknownHostException
 
 internal object ServerNetwork {
-    enum class Access { GRANTED, REQUEST, OPEN_SETTINGS }
+    enum class Action { REQUEST, OPEN_SETTINGS }
 
-    fun access(granted: Boolean, requested: Boolean, showRationale: Boolean) = when {
-        granted -> Access.GRANTED
-        requested && !showRationale -> Access.OPEN_SETTINGS
-        else -> Access.REQUEST
+    fun onToggle(granted: Boolean, requested: Boolean, showRationale: Boolean) = when {
+        granted || (requested && !showRationale) -> Action.OPEN_SETTINGS
+        else -> Action.REQUEST
     }
 
     fun isLocal(address: InetAddress): Boolean {

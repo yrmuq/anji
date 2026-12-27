@@ -251,7 +251,6 @@ class SettingsActivity : AppCompatActivity() {
             }
             return
         }
-        localNetwork.refresh(settings.deepSeek)
         supportActionBar?.hide()
 
         palette = resolveUiPalette()
@@ -329,7 +328,7 @@ class SettingsActivity : AppCompatActivity() {
         super.onResume()
         if (!::screenHost.isInitialized) return
         settings = runCatching { preferences.loadSettings() }.getOrDefault(settings)
-        localNetwork.refresh(settings.deepSeek)
+        localNetwork.refresh()
         subScreenBackCallback.isEnabled = currentScreen != SettingsScreen.MAIN
         val enabledNow = isKeyboardEnabled()
         if (lastKnownEnabled != null && lastKnownEnabled != enabledNow) {
@@ -898,7 +897,6 @@ class SettingsActivity : AppCompatActivity() {
                     }
                     deepSeekEditingConnection = false
                     syncConnectionMode()
-                    localNetwork.refresh(settings.deepSeek)
                     Toast.makeText(this@SettingsActivity, R.string.toast_saved, Toast.LENGTH_SHORT).show()
                 }
             }.apply {
@@ -930,7 +928,6 @@ class SettingsActivity : AppCompatActivity() {
         syncConnectionMode()
         connSection.addView(fieldsBox)
         connSection.addView(editBtn)
-        connSection.addView(localNetwork.controls(palette))
         deepSeekConnectionContainer = connSection
 
         box.addView(makeSwitchRow(getString(R.string.label_deepseek_enable), settings.deepSeek.enabled) { checked ->
@@ -940,7 +937,6 @@ class SettingsActivity : AppCompatActivity() {
                 syncConnectionMode()
             }
             deepSeekConnectionContainer?.visibility = if (checked) View.VISIBLE else View.GONE
-            localNetwork.refresh(settings.deepSeek)
         })
         box.addView(connSection)
 
@@ -960,6 +956,9 @@ class SettingsActivity : AppCompatActivity() {
                 ).apply { topMargin = dp(6) }
             }
         )
+        if (Build.VERSION.SDK_INT >= 37) {
+            box.addView(makeSwitchRow(getString(R.string.local_network), localNetwork.makeSwitch(palette)))
+        }
     }
 
     private fun buildDataCard(): View = AnjiUiComponents.makeCard(this, palette, getString(R.string.cat_data)) { box ->
@@ -1076,7 +1075,6 @@ class SettingsActivity : AppCompatActivity() {
         }
         if (BackupSection.PLUGINS in selected) {
             deepSeekEditingConnection = !settings.deepSeek.hasConnectionDetails
-            localNetwork.refresh(settings.deepSeek)
         }
         Toast.makeText(this, R.string.toast_backup_imported, Toast.LENGTH_SHORT).show()
         if (previous.appLanguage != settings.appLanguage) applyAppLanguage(settings.appLanguage)
@@ -1886,6 +1884,23 @@ class SettingsActivity : AppCompatActivity() {
     // --- Styled Rows & Dialogs ---
 
     private fun makeSwitchRow(label: String, initial: Boolean, onChange: suspend (Boolean) -> Unit): View {
+        val sw = AnjiPillSwitch(this, palette, initial)
+        sw.setOnClickListener {
+            val checked = !sw.isChecked
+            sw.setChecked(checked, animate = true)
+            sw.isEnabled = false
+            storageAction(onFailure = { sw.setChecked(!checked, animate = true) }) {
+                try {
+                    onChange(checked)
+                } finally {
+                    sw.isEnabled = true
+                }
+            }
+        }
+        return makeSwitchRow(label, sw)
+    }
+
+    private fun makeSwitchRow(label: String, sw: AnjiPillSwitch): View {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1896,17 +1911,7 @@ class SettingsActivity : AppCompatActivity() {
             )
         }
         // Only the pill switch itself is clickable so brushing row text while scrolling never toggles settings.
-        lateinit var sw: AnjiPillSwitch
-        sw = AnjiPillSwitch(this, palette, initial) { checked ->
-            sw.isEnabled = false
-            storageAction(onFailure = { sw.setChecked(!checked, animate = true) }) {
-                try {
-                    onChange(checked)
-                } finally {
-                    sw.isEnabled = true
-                }
-            }
-        }.apply { contentDescription = label }
+        sw.contentDescription = label
         row.addView(TextView(this).apply {
             text = label
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO

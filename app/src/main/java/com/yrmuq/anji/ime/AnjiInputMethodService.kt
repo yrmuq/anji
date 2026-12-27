@@ -1869,9 +1869,6 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                 if (session == inputSession) {
                     val code = (e as? AnjiException)?.errorCode ?: AnjiErrorCode.DEEPSEEK_UNEXPECTED
                     editorFailure(code)
-                    if (code == AnjiErrorCode.LOCAL_NETWORK && !LocalNetworkAccess.explained(this@AnjiInputMethodService)) {
-                        openAnjiSettings()
-                    }
                 }
             } finally {
                 if (session == inputSession) {

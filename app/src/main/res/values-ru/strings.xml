@@ -165,13 +165,8 @@
     <string name="backup_excluded">Не удалось прочитать разделы — %1$s. Остальные можно перенести.</string>
     <string name="rule_disabled">Исправь сочетание, чтобы включить замену</string>
     <string name="rule_backup_warning">Старые замены без рабочего сочетания (%1$d) сохранятся отключёнными.</string>
-    <string name="local_title">Доступ к локальной сети</string>
-    <string name="local_explanation">Чтобы подключиться к твоему серверу DeepSeek в локальной сети, Anji нужно разрешение. Публичные серверы работают и без него.</string>
-    <string name="local_allowed">Доступ к локальной сети разрешён</string>
-    <string name="local_unavailable">Локальные серверы недоступны. Разреши доступ к локальной сети здесь или в настройках Android. Публичные серверы по-прежнему работают.</string>
-    <string name="local_request">Разрешить доступ к локальной сети</string>
-    <string name="local_settings">Открыть настройки Android</string>
-    <string name="local_error">Для подключения к этому серверу разреши доступ к локальной сети в настройках Anji (%1$s)</string>
+    <string name="local_network">Локальная сеть</string>
+    <string name="local_error">Для этого сервера включи «Локальная сеть» в настройках Anji (%1$s)</string>
     <string name="result_too_long">После замены текст превысит предел для отмены. Исходный текст сохранён (%1$s)</string>
     <string name="result_unconfirmed">Редактор не подтвердил замену. Проверь текст (%1$s)</string>
     <string name="dictionary_limit">Достигнут предел размера словаря (%1$s)</string>

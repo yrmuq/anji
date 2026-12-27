@@ -207,11 +207,19 @@ class BackspaceSwipeAndDeepSeekTest {
     }
 
     @Test
-    fun localAccessFollowsDenialRevocationAndReturnFromSettings() {
-        assertEquals(ServerNetwork.Access.REQUEST, ServerNetwork.access(false, false, false))
-        assertEquals(ServerNetwork.Access.REQUEST, ServerNetwork.access(false, true, true))
-        assertEquals(ServerNetwork.Access.OPEN_SETTINGS, ServerNetwork.access(false, true, false))
-        assertEquals(ServerNetwork.Access.GRANTED, ServerNetwork.access(true, true, false))
-        assertEquals(ServerNetwork.Access.REQUEST, ServerNetwork.access(false, false, true))
+    fun localNetworkRequestsPermissionOnFirstTapAndAfterAnOrdinaryDenial() {
+        assertEquals(ServerNetwork.Action.REQUEST, ServerNetwork.onToggle(false, false, false))
+        assertEquals(ServerNetwork.Action.REQUEST, ServerNetwork.onToggle(false, true, true))
+        assertEquals(ServerNetwork.Action.REQUEST, ServerNetwork.onToggle(false, false, true))
+        assertEquals(ServerNetwork.Action.OPEN_SETTINGS, ServerNetwork.onToggle(false, true, false))
+    }
+
+    @Test
+    fun localNetworkOpensSystemSettingsWheneverPermissionIsGranted() {
+        for (requested in listOf(false, true)) {
+            for (showRationale in listOf(false, true)) {
+                assertEquals(ServerNetwork.Action.OPEN_SETTINGS, ServerNetwork.onToggle(true, requested, showRationale))
+            }
+        }
     }
 }
