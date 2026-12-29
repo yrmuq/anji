@@ -162,14 +162,22 @@ def exercise_data(theme):
     start()
     button = scroll_to('Экспорт' if ru else 'Export')
     if ru:
-        shell('input swipe 450 1400 450 550 350')
-        time.sleep(0.5)
-        tree = screen()
+        # The large-font dev version wraps and can leave the badge below the first swipe.
+        statuses = ('Последняя версия', 'Доступно обновление', 'Обновления не проверены')
+        for _ in range(3):
+            shell('input swipe 450 1400 450 550 350')
+            time.sleep(0.5)
+            tree = screen()
+            badge = next((n for n in tree.iter() if n.get('content-desc') in statuses), None)
+            if badge is None:
+                continue
+            left, top, right, bottom = map(int, re.findall(r'\d+', badge.get('bounds')))
+            if right - left == bottom - top > 0:
+                break
+        else:
+            raise AssertionError('Missing or clipped version badge')
         button = label(tree, 'Экспорт')
-        badge = next(n for n in tree.iter()
-                     if n.get('content-desc') in ('Последняя версия', 'Доступно обновление', 'Обновления не проверены'))
-        left, top, right, bottom = map(int, re.findall(r'\d+', badge.get('bounds')))
-        assert right - left == bottom - top > 0, 'Clipped version badge'
+        assert button is not None
         presets = label(tree, 'Промт пресеты')
         assert presets is not None
         network = [n for n in tree.iter() if n.get('content-desc') == 'Локальная сеть']
