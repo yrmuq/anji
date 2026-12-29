@@ -1,5 +1,34 @@
 package com.yrmuq.anji.core.typing
 
+/** Last selection and composing range reported by this editor session. */
+internal data class EditorSelection(
+    val start: Int = -1,
+    val end: Int = -1,
+    val composingStart: Int = -1,
+    val composingEnd: Int = -1,
+) {
+    fun confirmsCursor(expected: Int): Boolean = start >= 0 && start == end && start == expected
+
+    fun confirmsComposition(cursor: Int, length: Int): Boolean =
+        length in 1..cursor && confirmsCursor(cursor) && composingStart == cursor - length && composingEnd == cursor
+
+    fun relativeWindow(
+        expected: Int, text: CharSequence?, from: Int, to: Int, left: Int, right: Int,
+    ): EditorWindow? {
+        if (!confirmsCursor(expected) || from != to || from !in 0..start) return null
+        return EditorWindow.read(text, start - from, from, to, left, right)
+    }
+
+    // A clipped fragment is not necessarily at document offset zero.
+    fun windowAtCursor(
+        expected: Int, before: CharSequence?, selected: CharSequence?, after: CharSequence?,
+    ): EditorWindow? {
+        if (!confirmsCursor(expected) || !selected.isNullOrEmpty() || before == null || after == null ||
+            before.length > start || after.length > Int.MAX_VALUE - end) return null
+        return EditorWindow(before.toString(), "", after.toString(), start)
+    }
+}
+
 /** A bounded read of the editor. Positions in this snapshot are absolute. */
 internal data class EditorWindow(
     val before: String,
@@ -10,6 +39,12 @@ internal data class EditorWindow(
     val end: Int get() = start + selection.length
 
     fun selects(from: Int, expected: String): Boolean = start == from && selection == expected
+
+    fun confirmsSelectedSuffix(
+        expected: String, left: CharSequence?, selected: CharSequence?, right: CharSequence?,
+    ): Boolean = selection.isEmpty() && before.endsWith(expected) &&
+        selected?.toString() == expected && left?.toString() == before.dropLast(expected.length) &&
+        right?.toString() == after
 
     fun matchesSwipe(origin: EditorWindow, units: Int): Boolean =
         units in 0..origin.before.length && end == origin.start &&
