@@ -477,6 +477,65 @@ class SpatialTypingEngineTest {
     }
 
     @Test
+    fun rareRussianWordsRemainEligibleAfterAConfidentTypo() {
+        val ru = AospBinaryDict.fromFile(assetFile("main_ru.dict"), "ru")
+        val geom = ruGeometry()
+        val personal = PersonalDictionary()
+        val profile = AdaptiveTouchProfile()
+        fun predict(
+            word: String, drift: Float = 0f, prefix: Int = 0, edited: Boolean = false, suggestions: Boolean = false,
+        ): TypingPredictions {
+            val taps = word.mapIndexed { i, ch ->
+                tapFor(geom, ch, if (i == 4 && i >= prefix) drift else 0f).copy(synthetic = i < prefix)
+            }
+            return decoder.decode(taps, word, "ru", geom, profile, ru, personal, "давай",
+                suggestions = suggestions, editedWord = edited)
+        }
+
+        val typo = "додедывай"
+        val word = "доделывай"
+        for (prefix in typo.indices) {
+            for (drift in listOf(0f, -0.4f, 0.4f)) {
+                assertEquals("$prefix at $drift", word, predict(typo, drift, prefix).autocorrectWord)
+            }
+        }
+        val capitalized = predict("Додедывай", suggestions = true)
+        assertEquals("Доделывай", capitalized.autocorrectWord)
+        assertEquals("Доделывай", capitalized.suggestions.first().word)
+        assertEquals(word, predict(typo, prefix = typo.length, edited = true).autocorrectWord)
+        assertNull(predict(typo, prefix = typo.length).autocorrectWord)
+        assertNull(predict(word).autocorrectWord)
+        assertEquals("доделай", predict("додедай").autocorrectWord)
+        assertEquals("переделывай", predict("передедывай").autocorrectWord)
+        personal.addExplicit(typo, "ru")
+        assertNull(predict(typo).autocorrectWord)
+        personal.clearAll()
+        personal.removeOrBlock(word, "ru")
+        assertNull(predict(typo).autocorrectWord)
+    }
+
+    @Test
+    fun frequencyRanksCloseSpellingsWithoutRejectingTheOnlyOne() {
+        val geometry = ruGeometry()
+        fun correct(input: String, vararg entries: Pair<String, Int>): String? {
+            val dictionary = TextWordlistDict.fromFrequencies(mapOf(*entries), "ru", "test")
+            return decoder.decode(input.map { tapFor(geometry, it) }, input, "ru", geometry,
+                AdaptiveTouchProfile(), dictionary, PersonalDictionary(), null, suggestions = false).autocorrectWord
+        }
+        assertEquals("дом", correct("щом", "дом" to 1))
+        assertEquals("мыло", correct("мвло", "мало" to 1, "мыло" to 8))
+        assertEquals("мало", correct("мвло", "мало" to 8, "мыло" to 1))
+        assertNull(correct("мвло", "мало" to 1, "мыло" to 1))
+        assertNull(correct("мвло", "мало" to 7, "мыло" to 8))
+        assertNull(correct("щом", "Дом" to 1))
+        assertNull(correct("щом", "том" to 1))
+        assertNull(correct("ЩОМ", "дом" to 1))
+        assertEquals("доделывай", correct("додлывай", "доделывай" to 1))
+        assertEquals("доделывай", correct("доедлывай", "доделывай" to 1))
+        assertEquals("доделывай", correct("доделлывай", "доделывай" to 1))
+    }
+
+    @Test
     fun weighsRussianWordContextAndNeighborTouchesWithoutReplacingEveryKnownWord() {
         val dictionary = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
         val geometry = ruGeometry()
