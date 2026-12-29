@@ -83,6 +83,11 @@ internal object TokenGuard {
         return isAddress(before + tail)
     }
 
+    // Letters in a different layout are part of the same token, not separators.
+    fun protectsWord(before: String, after: String, prefixLength: Int, suffixLength: Int): Boolean =
+        before.getOrNull(before.length - prefixLength - 1)?.isLetterOrDigit() == true ||
+            after.getOrNull(suffixLength)?.isLetterOrDigit() == true || isAddressAtCursor(before, after)
+
     fun isAddress(before: String): Boolean {
         val token = before.takeLastWhile { !it.isWhitespace() }
         return token.any(::startsAddress) ||

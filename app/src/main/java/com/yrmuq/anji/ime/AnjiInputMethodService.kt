@@ -58,6 +58,7 @@ import com.yrmuq.anji.core.typing.AutoCapsResolver
 import com.yrmuq.anji.core.typing.AutocorrectMode
 import com.yrmuq.anji.core.typing.AutocorrectUndoTracker
 import com.yrmuq.anji.core.typing.BackspaceUndoAction
+import com.yrmuq.anji.core.typing.EditedWord
 import com.yrmuq.anji.core.typing.EditorSelection
 import com.yrmuq.anji.core.typing.EditorWindow
 import com.yrmuq.anji.core.typing.LastAutoCorrection
@@ -121,6 +122,8 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     private var isSensitiveField = false
     private val currentTouches = ArrayList<TouchSample>()
     private val composingText = StringBuilder()
+    private var composingSuffix = ""
+    private var editedWord: EditedWord? = null
     private var previousWord: String? = null
     private var lastTypedWord: String? = null
     private var lastAutoCorrection: LastAutoCorrection? = null
@@ -555,6 +558,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         if (selectingForSwipe) return
         val selectionCreated = newSelStart != newSelEnd
         val moved = oldSelStart != newSelStart || oldSelEnd != newSelEnd
+        val priorCursor = bannerCursor.position
         val keyboardMove = !selectionCreated && moved && bannerCursor.isKeyboardMove(newSelStart)
         val firstComposingUpdate = oldSelStart < 0 && composingText.isNotEmpty() && newSelStart == candidatesEnd
         val cursorMoved = moved && !selectionCreated && !keyboardMove && !firstComposingUpdate
@@ -567,6 +571,11 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
         val movedInsideWord = cursorMoved && composingText.isNotEmpty() && newSelStart != candidatesEnd
         if (selectionCreated || cursorLeftComposing || movedInsideWord) {
+            if (selectionCreated) {
+                editedWord = null
+            } else if (cursorMoved && !protectedToken && currentTouches.any { !it.synthetic }) {
+                editedWord = EditedWord.capture(composingText.toString(), composingSuffix, priorCursor, activePack)
+            }
             currentInputConnection?.finishComposingText()
             resetComposingState(clearPreviousWord = false)
             lastAutoCorrection = null
@@ -934,6 +943,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
     override fun onBackspaceRepeat(deleteWord: Boolean) {
         val ic = currentInputConnection ?: return
+        if (deleteWord) editedWord = null
         detachStaleComposingIfCursorMoved(ic)
 
         if (composingText.isNotEmpty()) {
@@ -1051,6 +1061,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                     bannerCursor.expectEdit(-swipeUnits)
                     lastPluginReplacement = null
                     lastAutoCorrection = null
+                    rememberDeletion(ic, origin.before.takeLast(swipeUnits), origin.before.dropLast(swipeUnits))
                 } else {
                     if (swipeUnits > 0 && !ic.setSelection(origin.start, origin.start)) {
                         resetComposingState(clearPreviousWord = true)
@@ -1126,6 +1137,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
         val isWordCharacter = text.length == 1 && activeLayer == KeyboardLayer.LETTERS && activePack.isWordChar(text[0])
         if (isWordCharacter && !isSensitiveField && !literalField) {
+            editedWord = null
             lastAutoCorrection = null
             markInternalEditWindow()
             ic.beginBatchEdit()
@@ -1166,6 +1178,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             refreshSaveBanner(SaveWordTrigger.TYPING)
         } else {
             detachStaleComposingIfCursorMoved(ic)
+            if (text.length == 1 && text[0] in ".,!?;:…") resumeEditedWord(ic) else editedWord = null
             // Delay the decision on a first dot until Space, Enter or the next character.
             if (text == "." && composingText.isNotEmpty() && !composingText.endsWith(".") && !protectedToken) {
                 if (editorHasComposingSpan && ic.setComposingText(composingText.toString() + ".", 1)) {
@@ -1202,10 +1215,12 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         lastPluginReplacement = null
         detachStaleComposingIfCursorMoved(ic)
         if (!isSensitiveField && settings.activeWordReplacements.isNotEmpty() && tryApplyWordReplacementOnSpace(ic)) {
+            editedWord = null
             syncAutoShift(ic)
             hideSaveBanner()
             return
         }
+        resumeEditedWord(ic)
         if (composingText.isNotEmpty()) {
             commitWithAutocorrectIfNeeded(ic, trailingSeparator = " ")
         } else {
@@ -1281,6 +1296,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
     private fun handleEnterTap(ic: android.view.inputmethod.InputConnection) {
         detachStaleComposingIfCursorMoved(ic)
+        resumeEditedWord(ic)
         if (composingText.isNotEmpty()) {
             commitWithAutocorrectIfNeeded(ic, trailingSeparator = "")
         } else {
@@ -1304,6 +1320,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
     private fun handleBackspaceTap(ic: android.view.inputmethod.InputConnection) {
         lastPluginReplacement = null
+        editedWord = null
         // Flush-cursor autocorrect revert:
         // 1st tap removes trailing space/separator so cursor sits flush against the corrected word;
         // 2nd tap (while flush) reverts the corrected word back to what the user typed.
@@ -1350,9 +1367,13 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                 bannerCursor.expectEdit(-1)
                 if (!composingText.endsWith(".") && currentTouches.isNotEmpty()) currentTouches.removeAt(currentTouches.lastIndex)
                 composingText.deleteCharAt(composingText.lastIndex)
-                if (composingText.isEmpty() && editorHasComposingSpan) {
-                    ic.finishComposingText()
+                if (!protectedToken && currentTouches.all { it.synthetic }) {
+                    editedWord = EditedWord.capture(updated, composingSuffix, bannerCursor.position, activePack)
+                }
+                if (composingText.isEmpty()) {
+                    if (editorHasComposingSpan) ic.finishComposingText()
                     editorHasComposingSpan = false
+                    composingSuffix = ""
                 }
             } finally {
                 ic.endBatchEdit()
@@ -1369,14 +1390,20 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             val selected = ic.getSelectedText(0)
             forgetTypingContext()
             if (!TextUtils.isEmpty(selected)) {
-                if (ic.commitText("", 1)) bannerCursor.expectEdit(0)
+                if (ic.commitText("", 1)) {
+                    bannerCursor.expectEdit(0)
+                    rememberDeletion(ic, selected)
+                }
             } else {
                 val before = ic.getTextBeforeCursor(128, 0)?.toString()
                 if (before.isNullOrEmpty()) {
                     sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
                 } else {
                     val units = EmojiDeletion.units(before)
-                    if (ic.deleteSurroundingText(units, 0)) bannerCursor.expectEdit(-units)
+                    if (ic.deleteSurroundingText(units, 0)) {
+                        bannerCursor.expectEdit(-units)
+                        rememberDeletion(ic, before.takeLast(units), before.dropLast(units))
+                    }
                 }
             }
         } finally {
@@ -1388,6 +1415,30 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
     private fun markInternalEditWindow() {
         ignoreSelectionResetUntilMs = SystemClock.uptimeMillis() + 300L
+    }
+
+    private fun rememberDeletion(ic: InputConnection, removed: CharSequence?, remainingBefore: String? = null) {
+        if (isSensitiveField || literalField || removed.isNullOrEmpty() ||
+            removed.length > SpatialBeamDecoder.MAX_WORD_LENGTH || !removed.all(activePack::isWordChar)) return
+        // Editors can defer the deletion until endBatchEdit. The sides of the removed range stay the same.
+        val before = remainingBefore ?: ic.getTextBeforeCursor(128, 0)?.toString() ?: return
+        val after = ic.getTextAfterCursor(128, 0)?.toString() ?: return
+        editedWord = EditedWord.capture(before, after, bannerCursor.position, activePack)
+    }
+
+    private fun resumeEditedWord(ic: InputConnection) {
+        val edit = editedWord ?: return
+        if (composingText.isNotEmpty()) return
+        editedWord = null
+        if (isSensitiveField || literalField || lastAutoCorrection != null || edit.end != bannerCursor.position) return
+        val window = readWindow(ic, 128, 128, forWord = true) ?: return
+        if (!edit.matches(window, activePack) || currentInputConnection !== ic) return
+        if (!ic.setComposingRegion(edit.end - edit.text.length, edit.end)) return
+        previousWord = AdjacentWordExtractor.extract(window.before, activePack::isWordChar).previousWord
+        protectedToken = false
+        startedBetweenWords = false
+        editedWord = edit
+        restoreComposingText(edit.text)
     }
 
     private fun absorbAdjacentPrefixIntoComposing(ic: android.view.inputmethod.InputConnection) {
@@ -1403,20 +1454,21 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         } else null
         val before = nearby?.before ?: ic.getTextBeforeCursor(128, 0)?.toString() ?: return
         val after = nearby?.after ?: ic.getTextAfterCursor(128, 0)?.toString() ?: return
-        protectedToken = TokenGuard.isAddressAtCursor(before, after)
-        startedBetweenWords = TokenGuard.allowsSingleLetter(before, after)
-        if (before.isEmpty()) return
-        val extracted = AdjacentWordExtractor.extract(before) { ch -> activePack.isWordChar(ch) }
-        if (extracted.previousWord != null) {
-            previousWord = extracted.previousWord
-        }
+        val extracted = AdjacentWordExtractor.extract(before, activePack::isWordChar)
         val prefix = extracted.currentWordPrefix
+        composingSuffix = after.takeWhile(activePack::isWordChar)
+        protectedToken = TokenGuard.protectsWord(before, after, prefix.length, composingSuffix.length)
+        startedBetweenWords = TokenGuard.allowsSingleLetter(before, after)
+        previousWord = extracted.previousWord
         if (prefix.isEmpty()) return
         if (prefix.length >= SpatialBeamDecoder.MAX_WORD_LENGTH || !reattachComposingSpan(ic, prefix)) {
             protectedToken = true
             return
         }
+        restoreComposingText(prefix)
+    }
 
+    private fun restoreComposingText(prefix: String) {
         markInternalEditWindow()
         composingText.setLength(0)
         composingText.append(prefix)
@@ -1456,7 +1508,10 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         val separator = if (composing.length != original.length) ".$trailingSeparator" else trailingSeparator
         val touchesSnapshot = currentTouches
         val loc = activePack.code
-        val eligible = !isSensitiveField && !literalField && !protectedToken &&
+        val wordEnd = bannerCursor.position - (composing.length - original.length)
+        val edited = editedWord?.let { it.text == original && it.end == wordEnd } == true
+        editedWord = null
+        val eligible = !isSensitiveField && !literalField && !protectedToken && composingSuffix.isEmpty() &&
             original.length <= SpatialBeamDecoder.MAX_WORD_LENGTH
         val dict = if (eligible) dictionaryRepo.cached(loc) else null
 
@@ -1476,6 +1531,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                 previousWord = previousWord,
                 mode = AutocorrectMode.ABYSS,
                 suggestions = false,
+                editedWord = edited,
             ).autocorrectWord
         } else null
         val committed = corrected ?: original
@@ -1541,6 +1597,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     }
 
     private fun commitComposingAsIs(ic: android.view.inputmethod.InputConnection) {
+        editedWord = null
         if (composingText.isNotEmpty()) {
             if (editorHasComposingSpan) ic.finishComposingText()
             resetComposingState(clearPreviousWord = false)
@@ -1548,6 +1605,8 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     }
 
     private fun resetComposingState(clearPreviousWord: Boolean) {
+        composingSuffix = ""
+        if (clearPreviousWord) editedWord = null
         composingText.setLength(0)
         currentTouches.clear()
         editorHasComposingSpan = false

@@ -756,6 +756,85 @@ class SpatialTypingEngineTest {
     }
 
     @Test
+    fun resumedTypingCorrectsTheWholeWordAtEveryPrefixLength() {
+        val ru = AospBinaryDict.fromFile(assetFile("main_ru.dict"), "ru")
+        val geom = ruGeometry()
+        val personal = PersonalDictionary()
+        val profile = AdaptiveTouchProfile()
+        fun correct(word: String, prefixLength: Int, suggestions: Boolean = false): String? {
+            val taps = word.mapIndexed { i, ch -> tapFor(geom, ch).copy(synthetic = i < prefixLength) }
+            return decoder.decode(taps, word, "ru", geom, profile, ru, personal, "Почему",
+                suggestions = suggestions).autocorrectWord
+        }
+
+        for ((word, expected) in mapOf(
+            "соотвечтвия" to "соответствия", "Соотвечтвия" to "Соответствия",
+            "ппопущнные" to "пропущенные", "уведмления" to "уведомления",
+            "промахмваюсь" to "промахиваюсь", "лвсще" to "лучше",
+        )) {
+            for (prefix in word.indices) {
+                assertEquals("$word after $prefix restored letters", expected, correct(word, prefix))
+            }
+        }
+        assertEquals("соответствия", correct("соотвечтвия", 8, suggestions = true))
+        assertNull(correct("соответствия", 7))
+        assertNull(correct("КПК", 2))
+        personal.addExplicit("соотвечтвия", "ru")
+        assertNull(correct("соотвечтвия", 7))
+        personal.removeOrBlock("уведомления", "ru")
+        assertNull(correct("уведмления", 6))
+    }
+
+    @Test
+    fun deletingThenFinishingAnEditedWordNeedsNoFurtherLetterTap() {
+        val pack = RussianLanguagePack
+        val word = "соотвечтвия"
+        val intro = "Почему "
+        val end = intro.length + word.length
+        val window = EditorWindow(intro + word, "", " дальше", end)
+        val edit = requireNotNull(EditedWord.capture(window.before, window.after, end, pack))
+        for (split in 0..word.length) {
+            assertEquals(edit, EditedWord.capture(intro + word.take(split), word.drop(split) + window.after,
+                intro.length + split, pack))
+        }
+        assertTrue(edit.matches(window, pack))
+        val ru = AospBinaryDict.fromFile(assetFile("main_ru.dict"), "ru")
+        val geom = ruGeometry()
+        val personal = PersonalDictionary()
+        val restored = word.map { tapFor(geom, it).copy(synthetic = true) }
+        fun correct(edited: Boolean) = decoder.decode(restored, word, "ru", geom, AdaptiveTouchProfile(),
+            ru, personal, "Почему", suggestions = false, editedWord = edited).autocorrectWord
+        assertNull(correct(false))
+        assertEquals("соответствия", correct(edit.matches(window, pack)))
+        personal.addExplicit(word, "ru")
+        assertNull(correct(true))
+    }
+
+    @Test
+    fun editingDoesNotAuthorizeChangingOtherWordsOrPartsOfTokens() {
+        val pack = RussianLanguagePack
+        val word = "соотвечтвия"
+        val before = "Почему $word"
+        val window = EditorWindow(before, "", " дальше", before.length)
+        val edit = requireNotNull(EditedWord.capture(before, window.after, window.start, pack))
+        for (other in listOf(
+            window.copy(start = window.start + 1), window.copy(selection = "выделено"),
+            window.copy(before = before.dropLast(1) + "х"), window.copy(before = word),
+            window.copy(before = "слово_$word"), window.copy(before = "словоx$word"),
+            window.copy(after = "ми"), window.copy(after = "X"), window.copy(after = "123"),
+            window.copy(after = "@example.com"),
+        )) assertTrue(!edit.matches(other, pack))
+        assertTrue(edit.matches(window.copy(after = ", дальше"), pack))
+        assertTrue(!edit.matches(window, EnglishLanguagePack))
+        assertNull(EditedWord.capture("X$word", "", word.length + 1, pack))
+        assertNull(EditedWord.capture(word.take(3), word.drop(3) + "X", 3, pack))
+        assertNull(EditedWord.capture(before, ".рф", window.start, pack))
+        assertNull(EditedWord.capture(word, "", -1, pack))
+        assertNull(EditedWord.capture("т", "", 1, pack))
+        assertNull(EditedWord.capture("а".repeat(49), "", 49, pack))
+    }
+
+    @Test
     fun uncertainSpellingDoesNotOverrideCloserAlternativesOrRestoredText() {
         val geometry = ruGeometry()
         val dictionary = TextWordlistDict.fromFrequencies(mapOf("лучше" to 135, "лучще" to 1), "ru", "test")
