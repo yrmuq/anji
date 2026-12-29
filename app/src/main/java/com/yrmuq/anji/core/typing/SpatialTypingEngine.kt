@@ -323,6 +323,7 @@ class SpatialBeamDecoder {
         private const val BEAM_WIDTH = 56
         private const val MAX_EDITS = 2
         private const val MAX_LENGTH_DELTA = 2
+        private const val MIN_FREQUENCY_RATIO = 1.5
         private const val NEIGHBOR_RADIUS_SQ = 2.20 // ~1.48 key-units covers all 8 immediate physical neighbors
         private const val SPATIAL_NEIGHBOR_WEIGHT = 2.15
         private const val DISTANT_KEY_COST = 4.85
@@ -946,7 +947,7 @@ class SpatialBeamDecoder {
             val margin = if (word in neighborContext) 0.9 else 0.0
             if (alternative.score + margin <= literal.score || !isSingleNeighborMiss(literalWord, word, geometry)) return null
             val frequency = maxOf(dictionary.lookupFrequency(word), personalTrie?.lookupFrequency(word) ?: 0)
-            return alternative.word.takeIf { frequency >= 130 && frequency >= literalFreq * 1.5 }
+            return alternative.word.takeIf { frequency >= 130 && frequency >= literalFreq * MIN_FREQUENCY_RATIO }
         }
         val topCandidate = sortedCandidates.firstOrNull() ?: return null
         val runnerUp = sortedCandidates.getOrNull(1)
@@ -967,7 +968,7 @@ class SpatialBeamDecoder {
         }
     }
 
-    /** Compare each dictionary prefix with the taps both with and without one internal omission. */
+    /** Recover close spellings that the spatial search could not confidently commit. */
     private fun recoverRussianSpelling(
         literal: String, dictionary: TrieDictionary, geometry: LayoutGeometry, personal: PersonalDictionary,
         primary: String?, top: SuggestionCandidate?,
@@ -994,31 +995,34 @@ class SpatialBeamDecoder {
         val buffer = CharArray(n + 1)
         var best: String? = null
         var bestEdits = Int.MAX_VALUE
-        var tied = false
+        var bestFrequency = 0
+        var runnerUpFrequency = 0
         var closerSpelling = false
 
-        fun consider(length: Int, misses: Int, frequency: Int) {
-            val skipped = length > n
-            val edits = misses + if (skipped) 1 else 0
+        fun consider(word: String, edits: Int, frequency: Int) {
             if (edits !in 1..bestEdits || frequency <= 0) return
             if (edits < 3) closerSpelling = true
             val eligible = when {
-                edits == 1 && n >= 10 && primary == null ->
-                    frequency >= 10 || (0..2).all { buffer[it] == typed[it] && buffer[length - 1 - it] == typed[n - 1 - it] }
-                skipped -> frequency >= 50
-                misses == 1 -> frequency >= if (n >= 6) 50 else 130
-                misses == 3 && frequency >= 130 -> {
-                    val first = typed.indices.first { typed[it] != buffer[it] }
-                    first > 0 && first + 3 < n && (first..first + 2).all { typed[it] != buffer[it] }
+                edits == 1 && primary == null -> true
+                word.length > n -> frequency >= 50
+                edits == 1 -> frequency >= if (n >= 6) 50 else 130
+                edits == 3 && frequency >= 130 -> {
+                    val first = typed.indices.first { typed[it] != word[it] }
+                    first > 0 && first + 3 < n && (first..first + 2).all { typed[it] != word[it] }
                 }
                 else -> false
             }
-            if (!eligible) return
-            val word = buffer.concatToString(0, length)
-            if (personal.isBlocked(word, "ru")) return
-            tied = edits == bestEdits
-            bestEdits = edits
-            best = word
+            if (!eligible || personal.isBlocked(word, "ru") || word == best) return
+            if (edits < bestEdits) {
+                bestEdits = edits
+                bestFrequency = 0
+                runnerUpFrequency = 0
+            }
+            if (frequency > bestFrequency) {
+                runnerUpFrequency = bestFrequency
+                bestFrequency = frequency
+                best = word
+            } else runnerUpFrequency = maxOf(runnerUpFrequency, frequency)
         }
 
         fun cost(a: Char, b: Char): Int = when {
@@ -1046,15 +1050,33 @@ class SpatialBeamDecoder {
                     exact = if (index < n && exact <= maxMisses) exact + cost(typed[index], ch) else impossible
                     if (exact > maxMisses && skipped > maxAfterSkip) continue@nodes
                 }
-                if (length == n && exact <= maxMisses) consider(length, exact, node.frequency)
-                if (length == n + 1 && skipped <= maxAfterSkip) consider(length, skipped, node.frequency)
+                if (node.frequency > 0) {
+                    if (length == n && exact in 1..maxMisses) {
+                        consider(buffer.concatToString(0, length), exact, node.frequency)
+                    } else if (length == n + 1 && skipped <= maxAfterSkip) {
+                        consider(buffer.concatToString(0, length), skipped + 1, node.frequency)
+                    }
+                }
                 if (node.childRef >= 0 && (length < n || length == n && skipped <= maxAfterSkip)) {
                     visit(node.childRef, length, exact, skipped)
                 }
             }
         }
         visit(dictionary.rootRef, 0, 0, impossible)
-        if (tied || bestEdits == 3 && closerSpelling) return null
+        if (primary == null) {
+            // A swapped pair or a doubled tap also represents one typing error.
+            for (i in 1 until n) {
+                val a = typed[i - 1]
+                val b = typed[i]
+                val variant = if (a == b) typed.removeRange(i, i + 1) else typed.replaceRange(i - 1, i + 1, "$b$a")
+                consider(variant, 1, dictionary.lookupFrequency(variant))
+            }
+        }
+        // Only use a frequency lead to resolve competing single edits when no correction was chosen.
+        if (runnerUpFrequency > 0) {
+            if (primary != null || bestEdits != 1 || bestFrequency < runnerUpFrequency * MIN_FREQUENCY_RATIO) return null
+        }
+        if (bestEdits == 3 && closerSpelling) return null
         val word = best ?: return null
         return personal.savedEntry(word, "ru")?.word?.takeIf { it.any(Char::isUpperCase) } ?: applyCasePattern(word, literal)
     }
