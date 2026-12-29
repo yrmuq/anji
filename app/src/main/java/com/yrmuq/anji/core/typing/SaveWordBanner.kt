@@ -73,6 +73,11 @@ internal class SaveWordCursor {
 internal object TokenGuard {
     fun startsAddress(separator: Char) = separator.isDigit() || separator in "@#_/:\\"
 
+    // Keep unit abbreviations such as "5 л" or "10 м" even on a slightly off-center press.
+    fun allowsSingleLetter(before: String, after: String): Boolean =
+        before.lastOrNull()?.isLetterOrDigit() != true && after.firstOrNull()?.isLetterOrDigit() != true &&
+            before.lastOrNull { it == '\n' || !it.isWhitespace() }?.isDigit() != true
+
     fun isAddressAtCursor(before: String, after: String): Boolean {
         val tail = after.takeWhile { !it.isWhitespace() }.trimEnd('.', ':', '!', '?', '…', ',', ';')
         return isAddress(before + tail)

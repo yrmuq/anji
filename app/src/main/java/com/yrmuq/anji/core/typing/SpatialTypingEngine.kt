@@ -333,6 +333,7 @@ class SpatialBeamDecoder {
         private const val TRANSPOSITION_COST = 1.45
         private const val CASE_EXACT_BONUS = 0.12
         private val RU_SENTENCE_STARTERS = setOf("нам", "нужно")
+        private const val RU_SINGLE_LETTERS = "иоаяеу"
     }
 
     @JvmOverloads
@@ -356,6 +357,10 @@ class SpatialBeamDecoder {
         }
 
         val loc = locale.lowercase()
+        val singleLetter = if (literalWord.length == 1 && loc == "ru" && dictionary != null) {
+            correctSingleLetter(literalWord, touches, geometry, personalDictionary)
+        } else null
+        if (literalWord.length == 1 && !suggestions) return TypingPredictions(emptyList(), singleLetter, null)
         val adjustedTaps = touches.map { tap ->
             val (ax, ay) = adaptiveProfile.adjustTouch(loc, tap.x, tap.y, geometry, tap.literalChar)
             ax to ay
@@ -428,7 +433,7 @@ class SpatialBeamDecoder {
         val top = sorted.firstOrNull()
         val literalCandidate = candidates[literalWord.lowercase()]
 
-        val autocorrectWord = chooseAutocorrectAbyss(
+        val primary = if (literalWord.length == 1) singleLetter else chooseAutocorrectAbyss(
             literalWord = literalWord,
             literalIsKnown = literalIsKnown,
             literalInPersonal = literalInPersonal,
@@ -443,14 +448,21 @@ class SpatialBeamDecoder {
             maxAllowedLen = maxAllowedLen,
         )
 
+        val recovered = if (loc == "ru" && dictionary != null && !literalIsKnown && top?.isFromPersonal != true &&
+            n == literalWord.length && n >= 3 && touches.none { it.synthetic }) {
+            recoverRussianSpelling(literalWord, dictionary, geometry, personalDictionary, primary, top)
+        } else null
+        val autocorrectWord = recovered ?: primary
         if (!suggestions) return TypingPredictions(emptyList(), autocorrectWord, null)
 
         // Build final 3-slot suggestion bar (center primary, left/right alternatives)
         val finalSuggestions = ArrayList<SuggestionCandidate>(3)
-        if (top != null) {
+        if (recovered != null) {
+            finalSuggestions.add(sorted.firstOrNull { it.word == recovered } ?: SuggestionCandidate(recovered, top?.score ?: 0.0))
+        } else if (top != null) {
             finalSuggestions.add(top)
         }
-        if (!literalWord.equals(top?.word, ignoreCase = true)) {
+        if (!literalWord.equals(finalSuggestions.firstOrNull()?.word, ignoreCase = true)) {
             finalSuggestions.add(
                 SuggestionCandidate(
                     word = literalWord,
@@ -898,7 +910,6 @@ class SpatialBeamDecoder {
         maxAllowedLen: Int,
     ): String? {
         if (mode != AutocorrectMode.ABYSS) return null
-        if (literalWord.length < 2) return null
 
         // Rare dictionary artifact or ALL-CAPS acronym (e.g. "де" freq=30, "КПК" freq=37) vs ultra-common neighbor ("же", "как"):
         // never override words explicitly saved in the user's personal dictionary or typed intentionally in ALL-CAPS.
@@ -954,6 +965,134 @@ class SpatialBeamDecoder {
         }
     }
 
+    /** Compare each dictionary prefix with the taps both with and without one internal omission. */
+    private fun recoverRussianSpelling(
+        literal: String, dictionary: TrieDictionary, geometry: LayoutGeometry, personal: PersonalDictionary,
+        primary: String?, top: SuggestionCandidate?,
+    ): String? {
+        val n = literal.length
+        if (primary != null) {
+            val weakLengthChange = primary.length != n && top != null && top.score < 0
+            val rareAcronym = n <= 5 && dictionary.lookupFrequency(literal.uppercase()) in 1..55
+            if (!weakLengthChange && !rareAcronym) return null
+        }
+        if (literal.indices.any { i ->
+                val c = if (i == 0) literal[i].lowercaseChar() else literal[i]
+                c !in 'а'..'я' && c != 'ё'
+            }) return null
+        val typed = literal.lowercase()
+        val maxMisses = if (primary == null && n in 5..8) 3 else 1
+        val impossible = maxMisses + 1
+        val maxAfterSkip = when {
+            n < 5 -> -1
+            primary != null -> if (primary.length < n && n >= 8) 0 else -1
+            n < 8 -> 0
+            else -> 1
+        }
+        val buffer = CharArray(n + 1)
+        var best: String? = null
+        var bestEdits = Int.MAX_VALUE
+        var tied = false
+        var closerSpelling = false
+
+        fun consider(length: Int, misses: Int, frequency: Int) {
+            val skipped = length > n
+            val edits = misses + if (skipped) 1 else 0
+            if (edits !in 1..bestEdits || frequency <= 0) return
+            if (edits < 3) closerSpelling = true
+            val eligible = when {
+                edits == 1 && n >= 10 && primary == null ->
+                    frequency >= 10 || (0..2).all { buffer[it] == typed[it] && buffer[length - 1 - it] == typed[n - 1 - it] }
+                skipped -> frequency >= 50
+                misses == 1 -> frequency >= if (n >= 6) 50 else 130
+                misses == 3 && frequency >= 130 -> {
+                    val first = typed.indices.first { typed[it] != buffer[it] }
+                    first > 0 && first + 3 < n && (first..first + 2).all { typed[it] != buffer[it] }
+                }
+                else -> false
+            }
+            if (!eligible) return
+            val word = buffer.concatToString(0, length)
+            if (personal.isBlocked(word, "ru")) return
+            tied = edits == bestEdits
+            bestEdits = edits
+            best = word
+        }
+
+        fun cost(a: Char, b: Char): Int = when {
+            a == b -> 0
+            areNeighbors(a, b, geometry) -> 1
+            else -> impossible
+        }
+
+        fun visit(ref: Int, depth: Int, direct: Int, omitted: Int) {
+            nodes@ for (node in dictionary.readChildren(ref)) {
+                val length = depth + node.text.length
+                if (node.text.isEmpty() || length > n + 1) continue
+                var exact = direct
+                var skipped = omitted
+                for (i in node.text.indices) {
+                    val index = depth + i
+                    val ch = node.text[i]
+                    if (ch !in 'а'..'я' && ch != 'ё') continue@nodes
+                    buffer[index] = ch
+                    // A compressed node can contain the missing letter anywhere, including at its start.
+                    if (index > 0 && maxAfterSkip >= 0) {
+                        if (skipped <= maxAfterSkip) skipped += cost(typed[index - 1], ch)
+                        if (index < n) skipped = minOf(skipped, exact)
+                    }
+                    exact = if (index < n && exact <= maxMisses) exact + cost(typed[index], ch) else impossible
+                    if (exact > maxMisses && skipped > maxAfterSkip) continue@nodes
+                }
+                if (length == n && exact <= maxMisses) consider(length, exact, node.frequency)
+                if (length == n + 1 && skipped <= maxAfterSkip) consider(length, skipped, node.frequency)
+                if (node.childRef >= 0 && (length < n || length == n && skipped <= maxAfterSkip)) {
+                    visit(node.childRef, length, exact, skipped)
+                }
+            }
+        }
+        visit(dictionary.rootRef, 0, 0, impossible)
+        if (tied || bestEdits == 3 && closerSpelling) return null
+        val word = best ?: return null
+        return personal.savedEntry(word, "ru")?.word?.takeIf { it.any(Char::isUpperCase) } ?: applyCasePattern(word, literal)
+    }
+
+    private fun correctSingleLetter(
+        typed: String, touches: List<TouchSample>, geometry: LayoutGeometry, personal: PersonalDictionary,
+    ): String? {
+        val tap = touches.singleOrNull() ?: return null
+        val letter = typed.first().lowercaseChar()
+        if (tap.synthetic || tap.literalChar.lowercaseChar() != letter || letter !in 'а'..'я' ||
+            letter in RU_SINGLE_LETTERS || letter in "вксбж" || personal.contains(typed, "ru")) return null
+
+        val key = geometry.keyForChar(letter) ?: return null
+        val width = geometry.averageKeyWidth.coerceAtLeast(1f)
+        val height = geometry.averageKeyHeight.coerceAtLeast(1f)
+        val dx = (tap.x - key.centerX) / width
+        val dy = (tap.y - key.centerY) / height
+        // Use the actual tap so a learned offset can never move a central press to the edge.
+        if (maxOf(abs(dx), abs(dy)) < 0.30f) return null
+
+        var best: Char? = null
+        var nearest = Float.POSITIVE_INFINITY
+        var second = Float.POSITIVE_INFINITY
+        for (target in RU_SINGLE_LETTERS) {
+            val next = geometry.keyForChar(target) ?: continue
+            val x = (next.centerX - key.centerX) / width
+            val y = (next.centerY - key.centerY) / height
+            if (x * x + y * y > NEIGHBOR_RADIUS_SQ) continue
+            val distance = (x - dx) * (x - dx) + (y - dy) * (y - dy)
+            if (distance < nearest) {
+                second = nearest
+                nearest = distance
+                best = target
+            } else second = minOf(second, distance)
+        }
+        val word = best?.toString() ?: return null
+        if (nearest > 0.85f * 0.85f || second - nearest < 0.12f || personal.isBlocked(word, "ru")) return null
+        return applyCasePattern(word, typed)
+    }
+
     private fun isSingleNeighborMiss(typed: String, word: String, geometry: LayoutGeometry): Boolean {
         if (typed.length != word.length) return false
         var miss = -1
@@ -963,8 +1102,12 @@ class SpatialBeamDecoder {
             miss = i
         }
         if (miss < 0) return false
-        val from = geometry.keyForChar(typed[miss]) ?: return false
-        val to = geometry.keyForChar(word[miss]) ?: return false
+        return areNeighbors(typed[miss], word[miss], geometry)
+    }
+
+    private fun areNeighbors(a: Char, b: Char, geometry: LayoutGeometry): Boolean {
+        val from = geometry.keyForChar(a) ?: return false
+        val to = geometry.keyForChar(b) ?: return false
         val dx = (from.centerX - to.centerX) / geometry.averageKeyWidth.coerceAtLeast(1f)
         val dy = (from.centerY - to.centerY) / geometry.averageKeyHeight.coerceAtLeast(1f)
         return (dx * dx + dy * dy).toDouble() <= NEIGHBOR_RADIUS_SQ

@@ -715,6 +715,110 @@ class SpatialTypingEngineTest {
     }
 
     @Test
+    fun recoversNeighborMissesAndInternalOmissionsWithTouchDrift() {
+        val ru = AospBinaryDict.fromFile(assetFile("main_ru.dict"), "ru")
+        val geom = ruGeometry()
+        val personal = PersonalDictionary()
+        fun correct(word: String, drift: Float = 0f) = decoder.decode(
+            word.map { tapFor(geom, it, drift, drift / 2) }, word, "ru", geom,
+            AdaptiveTouchProfile(), ru, personal, null, suggestions = false,
+        ).autocorrectWord
+
+        for ((typo, expected) in mapOf(
+            "Кпк" to "Как", "кпк" to "как", "мтоящей" to "стоящей",
+            "промахмваюсь" to "промахиваюсь", "лвсще" to "лучше", "лучшк" to "лучше",
+            "уведмления" to "уведомления", "ппопущнные" to "пропущенные",
+        )) {
+            for (drift in listOf(0f, -0.23f, 0.22f, 0.38f, -0.40f)) {
+                assertEquals("$typo at $drift", expected, correct(typo, drift))
+            }
+        }
+        assertEquals("Уведомления", correct("Уведмления"))
+        for (word in listOf("уведомления", "пропущенные")) {
+            for (i in 1 until word.lastIndex) {
+                val typo = word.removeRange(i, i + 1)
+                assertEquals(typo, word, correct(typo))
+            }
+        }
+        // A high tap on д used to favor "ущемления" over a single missing о.
+        val taps = "уведмления".map { ch -> tapFor(geom, ch, dyRatio = if (ch == 'д') -0.3f else 0f) }
+        assertEquals("уведомления", decoder.decode(taps, "уведмления", "ru", geom,
+            AdaptiveTouchProfile(), ru, personal, null).autocorrectWord)
+        for (word in listOf("КПК", "стоящей", "листе", "промахиваясь", "лучше", "уведомления", "пропущенные")) {
+            assertNull(word, correct(word))
+        }
+        personal.addExplicit("ппопущнные", "ru")
+        assertNull(correct("ппопущнные"))
+        personal.removeOrBlock("уведомления", "ru")
+        assertNull(correct("уведмления"))
+        personal.removeOrBlock("лучше", "ru")
+        assertNull(correct("лвсще"))
+    }
+
+    @Test
+    fun uncertainSpellingDoesNotOverrideCloserAlternativesOrRestoredText() {
+        val geometry = ruGeometry()
+        val dictionary = TextWordlistDict.fromFrequencies(mapOf("лучше" to 135, "лучще" to 1), "ru", "test")
+        val original = "лвсще"
+        val taps = original.map { tapFor(geometry, it) }
+        val result = decoder.decode(taps, original, "ru", geometry, AdaptiveTouchProfile(), dictionary,
+            PersonalDictionary(), null)
+        assertNull(result.autocorrectWord)
+        val restored = taps.map { it.copy(synthetic = true) }
+        val ru = AospBinaryDict.fromFile(assetFile("main_ru.dict"), "ru")
+        assertNull(decoder.decode(restored, original, "ru", geometry, AdaptiveTouchProfile(), ru,
+            PersonalDictionary(), null).autocorrectWord)
+    }
+
+    @Test
+    fun singleRussianLettersFollowOnlyClearEdgeTaps() {
+        assertTrue(TokenGuard.allowsSingleLetter("слово ", ""))
+        assertTrue(TokenGuard.allowsSingleLetter("5\n", ""))
+        assertTrue(!TokenGuard.allowsSingleLetter("5 ", ""))
+        assertTrue(!TokenGuard.allowsSingleLetter("строка", ""))
+        assertTrue(!TokenGuard.allowsSingleLetter(" ", "конец"))
+        val ru = AospBinaryDict.fromFile(assetFile("main_ru.dict"), "ru")
+        val geometry = ruGeometry()
+        val personal = PersonalDictionary()
+        fun correct(tap: TouchSample, locale: String = "ru") = decoder.decode(
+            listOf(tap), tap.literalChar.toString(), locale, geometry, AdaptiveTouchProfile(), ru,
+            personal, null, suggestions = false,
+        ).autocorrectWord
+
+        data class Edge(val key: Char, val dx: Float, val dy: Float, val expected: String)
+        for ((key, dx, dy, expected) in listOf(
+            Edge('м', 0.4f, 0f, "и"),
+            Edge('т', -0.4f, 0f, "и"),
+            Edge('р', 0f, 0.44f, "и"),
+            Edge('р', 0.4f, 0f, "о"),
+            Edge('т', 0f, -0.44f, "о"),
+            Edge('п', -0.4f, 0f, "а"),
+            Edge('ч', -0.4f, 0f, "я"),
+            Edge('п', 0f, -0.44f, "е"),
+            Edge('ц', 0.4f, 0f, "у"),
+        )) {
+            val tap = tapFor(geometry, key, dx, dy)
+            assertEquals(key, tap.literalChar)
+            assertEquals(expected, correct(tap))
+            assertEquals(expected.uppercase(), correct(tap.copy(literalChar = key.uppercaseChar())))
+            assertNull(correct(tapFor(geometry, key)))
+            assertNull(correct(tap.copy(synthetic = true)))
+        }
+        val miss = tapFor(geometry, 'т', -0.4f)
+        assertNull(correct(miss, "en"))
+        assertNull(correct(tapFor(geometry, 'р', 0.44f, 0.45f)))
+        assertNull(correct(tapFor(geometry, 'т', -0.15f)))
+        assertNull(correct(tapFor(geometry, 'т', 0.4f)))
+        assertNull(correct(tapFor(geometry, 'к', 0.4f)))
+        assertNull(correct(tapFor(geometry, 'в', 0.4f)))
+        assertNull(correct(tapFor(geometry, 'с', dyRatio = -0.44f)))
+        personal.addExplicit("т", "ru")
+        assertNull(correct(miss))
+        personal.removeOrBlock("и", "ru")
+        assertNull(correct(tapFor(geometry, 'м', 0.4f)))
+    }
+
+    @Test
     fun autocorrectionWithoutSuggestionBarKeepsProtectedWordsAndFixesCommonMisses() {
         val ru = AospBinaryDict.fromFile(assetFile("main_ru.dict"), "ru")
         val en = AospBinaryDict.fromFile(assetFile("main_en.dict"), "en")

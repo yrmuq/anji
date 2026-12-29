@@ -29,6 +29,32 @@ class WordReplacementsTest {
     }
 
     @Test
+    fun relativeTextNeedsAnAcknowledgedCursorAndCompleteToken() {
+        val report = EditorSelection(17, 17, 14, 17)
+        val complete = requireNotNull(report.windowAtCursor(17, " OMW", null, ""))
+        assertEquals(17, complete.start)
+        assertEquals(complete, report.relativeWindow(17, " OMW", 4, 4, 4, 1))
+        assertNull(report.relativeWindow(18, " OMW", 4, 4, 4, 1))
+        assertNull(report.relativeWindow(17, " OMW", 1, 4, 4, 1))
+        assertNull(report.relativeWindow(17, " OMW", 5, 5, 4, 1))
+        assertNull(EditorSelection(2, 2).relativeWindow(2, " OMW", 4, 4, 4, 1))
+        assertEquals("On my way!", WordReplacementMatcher.matchAtCursor(complete, rules)?.replacement)
+        val clipped = requireNotNull(report.windowAtCursor(17, "OMW", null, ""))
+        assertNull(WordReplacementMatcher.matchAtCursor(clipped, rules))
+        assertNull(report.windowAtCursor(16, " OMW", null, ""))
+        assertNull(report.windowAtCursor(17, " OMW", "selected", ""))
+        assertNull(report.windowAtCursor(17, null, null, ""))
+        assertNull(report.windowAtCursor(17, " OMW", null, null))
+        assertNull(EditorSelection().windowAtCursor(-1, " OMW", null, ""))
+        assertNull(EditorSelection(2, 2).windowAtCursor(2, "OMW", null, ""))
+        assertNull(EditorSelection(3, 5).windowAtCursor(3, "OMW", null, ""))
+        assertEquals(true, report.confirmsComposition(17, 3))
+        assertEquals(false, report.confirmsComposition(17, 2))
+        assertEquals(false, report.confirmsComposition(16, 3))
+        assertEquals(false, report.copy(composingEnd = -1).confirmsComposition(17, 3))
+    }
+
+    @Test
     fun editorReadRejectsMissingTextInvalidPositionsAndDifferentSelections() {
         assertNull(EditorWindow.read(null, 0, 0, 0, 1, 1))
         assertNull(EditorWindow.read("abc", -1, 0, 0, 1, 1))
