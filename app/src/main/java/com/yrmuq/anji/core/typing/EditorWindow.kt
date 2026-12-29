@@ -1,5 +1,30 @@
 package com.yrmuq.anji.core.typing
 
+import com.yrmuq.anji.core.layout.LanguagePack
+
+/** Only resume a word the keyboard actually edited, at the end of that same word. */
+internal data class EditedWord(val text: String, val end: Int) {
+    fun matches(window: EditorWindow, pack: LanguagePack): Boolean {
+        if (window.start != end || window.selection.isNotEmpty()) return false
+        if (window.before.length == text.length && end > text.length) return false
+        return capture(window.before, window.after, window.start, pack) == this
+    }
+
+    companion object {
+        fun capture(before: String, after: String, cursor: Int, pack: LanguagePack): EditedWord? {
+            val prefix = before.takeLastWhile(pack::isWordChar)
+            val suffix = after.takeWhile(pack::isWordChar)
+            val length = prefix.length + suffix.length
+            if (length !in 2..SpatialBeamDecoder.MAX_WORD_LENGTH || cursor < before.length ||
+                cursor > Int.MAX_VALUE - suffix.length ||
+                TokenGuard.protectsWord(before, after, prefix.length, suffix.length)) return null
+            val word = prefix + suffix
+            if (!word.first().isLetter() || !word.last().isLetter()) return null
+            return EditedWord(word, cursor + suffix.length)
+        }
+    }
+}
+
 /** Last selection and composing range reported by this editor session. */
 internal data class EditorSelection(
     val start: Int = -1,

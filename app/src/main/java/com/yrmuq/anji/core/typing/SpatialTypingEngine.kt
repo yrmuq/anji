@@ -348,6 +348,7 @@ class SpatialBeamDecoder {
         previousWord: String?,
         mode: AutocorrectMode = AutocorrectMode.ABYSS,
         suggestions: Boolean = true,
+        editedWord: Boolean = false,
     ): TypingPredictions {
         if (literalWord.length !in 1..MAX_WORD_LENGTH || touches.size !in 1..MAX_WORD_LENGTH ||
             isSupplemental(literalWord, locale) ||
@@ -362,8 +363,8 @@ class SpatialBeamDecoder {
         } else null
         if (literalWord.length == 1 && !suggestions) return TypingPredictions(emptyList(), singleLetter, null)
         val adjustedTaps = touches.map { tap ->
-            val (ax, ay) = adaptiveProfile.adjustTouch(loc, tap.x, tap.y, geometry, tap.literalChar)
-            ax to ay
+            if (tap.synthetic) tap.x to tap.y
+            else adaptiveProfile.adjustTouch(loc, tap.x, tap.y, geometry, tap.literalChar)
         }
 
         val candidates = LinkedHashMap<String, SuggestionCandidate>()
@@ -448,8 +449,9 @@ class SpatialBeamDecoder {
             maxAllowedLen = maxAllowedLen,
         )
 
+        // A restored prefix is still part of the spelling once the user edits the word.
         val recovered = if (loc == "ru" && dictionary != null && !literalIsKnown && top?.isFromPersonal != true &&
-            n == literalWord.length && n >= 3 && touches.none { it.synthetic }) {
+            n == literalWord.length && n >= 3 && (editedWord || touches.any { !it.synthetic })) {
             recoverRussianSpelling(literalWord, dictionary, geometry, personalDictionary, primary, top)
         } else null
         val autocorrectWord = recovered ?: primary
