@@ -587,6 +587,86 @@ class SpatialTypingEngineTest {
     }
 
     @Test
+    fun twoLetterTyposPreferViableTwoLetterCorrectionsBeforeLongerCompletions() {
+        for ((locale, typo, short, long) in listOf(
+            listOf("ru", "дл", "до", "для"),
+            listOf("en", "yo", "to", "you"),
+        )) {
+            val geom = if (locale == "ru") ruGeometry() else enGeometry()
+            val taps = typo.map { tapFor(geom, it) }
+            val personal = PersonalDictionary()
+            fun predict(frequency: Int, suggestions: Boolean = true) = decoder.decode(
+                taps, typo, locale, geom, AdaptiveTouchProfile(),
+                TextWordlistDict.fromFrequencies(mapOf(short to frequency, long to 255), locale, "test"),
+                personal, null, suggestions = suggestions, trailingSeparator = " ",
+            )
+            val result = predict(120)
+            assertEquals(short, result.autocorrectWord)
+            assertEquals(short, result.suggestions.first().word)
+            assertTrue(result.suggestions.any { it.word == long && it.score > result.suggestions.first().score })
+            assertEquals(short, predict(120, suggestions = false).autocorrectWord)
+            assertEquals(long, predict(1).autocorrectWord)
+            personal.removeOrBlock(short, locale)
+            assertEquals(long, predict(120).autocorrectWord)
+            personal.addExplicit(typo, locale)
+            assertNull(predict(120).autocorrectWord)
+        }
+    }
+
+    @Test
+    fun russianAbbreviationsHaveNoDictionaryPriorityWithoutAnImmediatePeriod() {
+        val ru = AospBinaryDict.fromFile(assetFile("main_ru.dict"), "ru")
+        val geom = ruGeometry()
+        val personal = PersonalDictionary()
+        fun correct(word: String, separator: String, suggestions: Boolean = false) = decoder.decode(
+            word.map { tapFor(geom, it) }, word, "ru", geom, AdaptiveTouchProfile(), ru, personal, null,
+            suggestions = suggestions, trailingSeparator = separator,
+        ).autocorrectWord
+
+        for ((word, expected) in mapOf("пр" to "по", "пл" to "по", "Пр" to "По", "Пл" to "По",
+            "пт" to "по", "др" to "до", "ст" to "со")) {
+            for (separator in listOf(" ", ",", "!", "", " .")) {
+                assertEquals("$word/$separator", expected, correct(word, separator))
+                assertEquals(expected, correct(word, separator, suggestions = true))
+            }
+            for (separator in listOf(".", ". ", ".,", "...")) {
+                assertNull("$word/$separator", correct(word, separator))
+            }
+        }
+        assertEquals("по", correct("пг", " "))
+        for (word in listOf("пр", "пл", "пт")) {
+            for (shift in listOf(-0.3f, 0.3f)) {
+                val taps = word.map { tapFor(geom, it, shift, shift) }
+                assertEquals(word, "по", decoder.decode(taps, word, "ru", geom, AdaptiveTouchProfile(), ru,
+                    personal, null, suggestions = false, trailingSeparator = " ").autocorrectWord)
+            }
+        }
+        assertEquals("до", correct("дл", " "))
+        assertEquals("что", correct("чт", " "))
+        assertNull(correct("чт", ". "))
+        for (word in listOf("по", "на", "им", "рис", "см", "кг", "ПР", "ПЛ", "ул", "стр")) {
+            assertNull(word, correct(word, " "))
+        }
+        personal.addExplicit("пр", "ru")
+        assertNull(correct("пр", " "))
+        assertNull(correct("Пр", " ", suggestions = true))
+        personal.removeOrBlock("по", "ru")
+        assertNull(correct("пл", " "))
+    }
+
+    @Test
+    fun undottedAbbreviationsCannotWinAsCorrectionTargets() {
+        val geom = ruGeometry()
+        val personal = PersonalDictionary()
+        val dict = TextWordlistDict.fromFrequencies(mapOf("пр" to 255, "по" to 192), "ru", "test")
+        fun predict() = decoder.decode("пп".map { tapFor(geom, it) }, "пп", "ru", geom,
+            AdaptiveTouchProfile(), dict, personal, null, trailingSeparator = " ")
+        assertTrue(predict().suggestions.none { it.word == "пр" })
+        personal.addExplicit("пр", "ru")
+        assertEquals("пр", predict().autocorrectWord)
+    }
+
+    @Test
     fun correctsRareRussianParticleDeToZheWithoutBreakingCommonShortWords() {
         val ruDict = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
         val geom = ruGeometry()

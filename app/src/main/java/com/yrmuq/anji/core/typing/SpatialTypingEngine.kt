@@ -323,6 +323,13 @@ class SpatialBeamDecoder {
         private const val BEAM_WIDTH = 56
         private const val MAX_EDITS = 2
         private const val MAX_LENGTH_DELTA = 2
+        private const val BASE_MIN_SCORE = -1.6
+        private const val COMMON_WORD_FREQUENCY = 130
+        private val BY_SCORE = compareByDescending<SuggestionCandidate> { it.score }
+        // Only a viable two-letter correction should displace a longer completion.
+        private val TWO_LETTER_FIRST = compareByDescending<SuggestionCandidate> {
+            it.word.length == 2 && it.score > BASE_MIN_SCORE
+        }.then(BY_SCORE)
         private const val MIN_FREQUENCY_RATIO = 1.5
         private const val NEIGHBOR_RADIUS_SQ = 2.20 // ~1.48 key-units covers all 8 immediate physical neighbors
         private const val SPATIAL_NEIGHBOR_WEIGHT = 2.15
@@ -335,6 +342,12 @@ class SpatialBeamDecoder {
         private const val CASE_EXACT_BONUS = 0.12
         private val RU_SENTENCE_STARTERS = setOf("нам", "нужно")
         private const val RU_SINGLE_LETTERS = "иоаяеу"
+        // The dictionary has no abbreviation flag. Keep ordinary words (им, рис) and units (см, кг) out.
+        private val RU_ABBREVIATIONS = setOf(
+            "гл", "гр", "дн", "др", "кв", "кл", "кн", "пл", "пр", "св", "ст", "ул", "уч", "шт",
+            "пн", "вт", "ср", "чт", "пт", "сб", "вс",
+            "обл", "пос", "руб", "стр", "экз", "напр",
+        )
     }
 
     @JvmOverloads
@@ -350,6 +363,7 @@ class SpatialBeamDecoder {
         mode: AutocorrectMode = AutocorrectMode.ABYSS,
         suggestions: Boolean = true,
         editedWord: Boolean = false,
+        trailingSeparator: String = "",
     ): TypingPredictions {
         if (literalWord.length !in 1..MAX_WORD_LENGTH || touches.size !in 1..MAX_WORD_LENGTH ||
             isSupplemental(literalWord, locale) ||
@@ -363,6 +377,18 @@ class SpatialBeamDecoder {
             correctSingleLetter(literalWord, touches, geometry, personalDictionary)
         } else null
         if (literalWord.length == 1 && !suggestions) return TypingPredictions(emptyList(), singleLetter, null)
+        val abbreviation = loc == "ru" && literalWord.length in 2..4 && literalWord.lowercase() in RU_ABBREVIATIONS
+        val hasPeriod = trailingSeparator.startsWith('.')
+        if (abbreviation && hasPeriod) return TypingPredictions(emptyList(), null, null)
+
+        // Apply the commit fast path only after accounting for the actual separator.
+        val literalFreq = if (abbreviation) 0 else dictionary?.lookupFrequency(literalWord) ?: 0
+        if (!suggestions && literalFreq >= 100) return TypingPredictions(emptyList(), null, null)
+        val literalInPersonal = personalDictionary.contains(literalWord, loc)
+        if (!suggestions && literalInPersonal) return TypingPredictions(emptyList(), null, null)
+        val literalIsKnown = (literalFreq > 0 && !personalDictionary.isBlocked(literalWord, loc)) || literalInPersonal
+        val bareAbbreviation = abbreviation && !literalInPersonal
+        val excluded = if (loc == "ru" && !hasPeriod) RU_ABBREVIATIONS else emptySet()
         val adjustedTaps = touches.map { tap ->
             if (tap.synthetic) tap.x to tap.y
             else adaptiveProfile.adjustTouch(loc, tap.x, tap.y, geometry, tap.literalChar)
@@ -372,10 +398,6 @@ class SpatialBeamDecoder {
         val n = touches.size
         val minAllowedLen = (n - MAX_LENGTH_DELTA).coerceAtLeast(if (n >= 2) 2 else 1)
         val maxAllowedLen = n + MAX_LENGTH_DELTA
-
-        val literalFreq = dictionary?.lookupFrequency(literalWord) ?: 0
-        val literalInPersonal = personalDictionary.contains(literalWord, loc)
-        val literalIsKnown = (literalFreq > 0 && !personalDictionary.isBlocked(literalWord, loc)) || literalInPersonal
 
         val checkRussianNeighbor = loc == "ru" && literalIsKnown && !literalInPersonal &&
             literalFreq in 1..99 && n >= 3 && literalWord.length == n && literalWord.drop(1).all { it.isLowerCase() }
@@ -413,6 +435,13 @@ class SpatialBeamDecoder {
                 } else null,
             )
             for ((word, score) in matches) {
+                if (source !== personalTrie && word in excluded) continue
+                if (bareAbbreviation && source === dictionary) {
+                    // Allow a common completion (чт → что) when no close two-letter word fits.
+                    val completion = word.length == n + 1 && word.startsWith(literalWord, ignoreCase = true)
+                    if (!completion && !isSingleNeighborMiss(literalWord, word, geometry)) continue
+                    if (source.lookupFrequency(word) < COMMON_WORD_FREQUENCY) continue
+                }
                 if (personalDictionary.isBlocked(word, loc)) continue
                 val saved = personalDictionary.savedEntry(word, loc)
                 if (source === personalTrie && saved == null) continue
@@ -429,9 +458,10 @@ class SpatialBeamDecoder {
             }
         }
 
+        val order = if (literalWord.length == 2 && !literalIsKnown) TWO_LETTER_FIRST else BY_SCORE
         val sorted = candidates.values
             .filter { it.word.length in minAllowedLen..maxAllowedLen && it.word.none { ch -> ch.isWhitespace() } }
-            .sortedByDescending { it.score }
+            .sortedWith(order)
         val top = sorted.firstOrNull()
         val literalCandidate = candidates[literalWord.lowercase()]
 
@@ -453,11 +483,11 @@ class SpatialBeamDecoder {
         // A restored prefix is still part of the spelling once the user edits the word.
         val checkMixed = primary == null && n >= 5
         val spellingSource = dictionary ?: personalTrie
-        val recovered = if (loc == "ru" && spellingSource != null && !literalIsKnown &&
+        val recovered = if (loc == "ru" && spellingSource != null && !literalIsKnown && !bareAbbreviation &&
             (checkMixed || dictionary != null && top?.isFromPersonal != true) &&
             n == literalWord.length && n >= 3 && (editedWord || touches.any { !it.synthetic })) {
             recoverRussianSpelling(literalWord, spellingSource, geometry, personalDictionary, primary, top,
-                personalTrie, checkMixed)
+                personalTrie, checkMixed, excluded)
         } else null
         val autocorrectWord = recovered ?: primary
         if (!suggestions) return TypingPredictions(emptyList(), autocorrectWord, null)
@@ -488,7 +518,7 @@ class SpatialBeamDecoder {
             }
         }
 
-        val offerSave = if (!literalIsKnown && literalWord.length >= 2) literalWord else null
+        val offerSave = if (!literalIsKnown && !abbreviation && literalWord.length >= 2) literalWord else null
         return TypingPredictions(
             suggestions = finalSuggestions,
             autocorrectWord = autocorrectWord,
@@ -894,7 +924,11 @@ class SpatialBeamDecoder {
         val (ax, ay) = adjustedTaps[tapIdx]
         val dx = (ax - bounds.centerX) / geometry.averageKeyWidth.coerceAtLeast(1f)
         val dy = (ay - bounds.centerY) / geometry.averageKeyHeight.coerceAtLeast(1f)
-        val distSq = (dx * dx + dy * dy).toDouble()
+        val tapDistance = (dx * dx + dy * dy).toDouble()
+        // A tap on the far side of the key must not hide an adjacent two-letter spelling.
+        val distSq = if (touches.size == 2 && candidateChar != literal) {
+            minOf(tapDistance, keyDistanceSquared(literal, candidateChar, geometry))
+        } else tapDistance
         val exactDiscount = if (candidateChar == literal) -CASE_EXACT_BONUS else 0.0
         val ёDiscount = if ((candidateChar == 'ё' && literal == 'е') || (candidateChar == 'ъ' && literal == 'ь')) 0.16 else 0.0
         // A distant letter can be a spelling error. Keep it behind nearby keys in either dictionary.
@@ -966,7 +1000,7 @@ class SpatialBeamDecoder {
 
         val extraLen = (literalWord.length - 4).coerceAtLeast(0)
         val lenDiff = abs(topCandidate.word.length - literalWord.length)
-        val minScore = -1.6 - extraLen * 0.45 + if (lenDiff >= 2) 2.0 else 0.0
+        val minScore = BASE_MIN_SCORE - extraLen * 0.45 + if (lenDiff >= 2) 2.0 else 0.0
         return if (topCandidate.score > minScore && lenDiff <= 2) {
             topCandidate.word
         } else {
@@ -978,6 +1012,7 @@ class SpatialBeamDecoder {
     private fun recoverRussianSpelling(
         literal: String, dictionary: TrieDictionary, geometry: LayoutGeometry, personal: PersonalDictionary,
         primary: String?, top: SuggestionCandidate?, personalTrie: TrieDictionary?, checkMixed: Boolean,
+        excluded: Set<String>,
     ): String? {
         val n = literal.length
         if (primary != null) {
@@ -1012,6 +1047,7 @@ class SpatialBeamDecoder {
 
         fun consider(word: String, edits: Int, frequency: Int, source: TrieDictionary) {
             if (edits !in 1..bestEdits || frequency <= 0) return
+            if (source !== personalTrie && word in excluded && !personal.contains(word, "ru")) return
             // Count even rare alternatives before ranking. One spelling in both dictionaries counts once.
             val consecutiveMisses = if (edits == 3 && word.length == n && frequency >= 130) {
                 val first = typed.indices.first { typed[it] != word[it] }
@@ -1151,12 +1187,15 @@ class SpatialBeamDecoder {
         return areNeighbors(typed[miss], word[miss], geometry)
     }
 
-    private fun areNeighbors(a: Char, b: Char, geometry: LayoutGeometry): Boolean {
-        val from = geometry.keyForChar(a) ?: return false
-        val to = geometry.keyForChar(b) ?: return false
+    private fun areNeighbors(a: Char, b: Char, geometry: LayoutGeometry): Boolean =
+        keyDistanceSquared(a, b, geometry) <= NEIGHBOR_RADIUS_SQ
+
+    private fun keyDistanceSquared(a: Char, b: Char, geometry: LayoutGeometry): Double {
+        val from = geometry.keyForChar(a) ?: return Double.POSITIVE_INFINITY
+        val to = geometry.keyForChar(b) ?: return Double.POSITIVE_INFINITY
         val dx = (from.centerX - to.centerX) / geometry.averageKeyWidth.coerceAtLeast(1f)
         val dy = (from.centerY - to.centerY) / geometry.averageKeyHeight.coerceAtLeast(1f)
-        return (dx * dx + dy * dy).toDouble() <= NEIGHBOR_RADIUS_SQ
+        return (dx * dx + dy * dy).toDouble()
     }
 
     private fun findUltraCommonNeighborOverride(
@@ -1181,7 +1220,7 @@ class SpatialBeamDecoder {
 
             // Require lowercase frequency so capitalized-only proper nouns never hijack lowercase words.
             val candFreq = maxOf(dictionary.lookupFrequency(lowerW), personalTrie?.lookupFrequency(lowerW) ?: 0)
-            val minCandFreq = if (literalFreq > 45) 150 else 130
+            val minCandFreq = if (literalFreq > 45) 150 else COMMON_WORD_FREQUENCY
             if (candFreq >= minCandFreq && candFreq >= literalFreq * 3.0 && candFreq > bestFreq) {
                 bestFreq = candFreq
                 bestWord = w
