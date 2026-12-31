@@ -815,6 +815,52 @@ class SpatialTypingEngineTest {
     }
 
     @Test
+    fun combinesAnInternalOmissionWithNeighborMissesFromFiveTypedLetters() {
+        val ru = AospBinaryDict.fromFile(assetFile("main_ru.dict"), "ru")
+        val geom = ruGeometry()
+        val personal = PersonalDictionary()
+        fun correct(word: String, drift: Float = 0f) = decoder.decode(
+            word.map { tapFor(geom, it, drift, drift / 2) }, word, "ru", geom,
+            AdaptiveTouchProfile(), ru, personal, null, suggestions = false,
+        ).autocorrectWord
+
+        for ((typo, expected) in mapOf(
+            "отмумтвие" to "отсутствие", "Отмумтвия" to "Отсутствия", "отмумтвует" to "отсутствует",
+            "примумтвие" to "присутствие", "мобмвенность" to "собственность", "яббуо" to "яблоко",
+        )) {
+            for (drift in listOf(0f, -0.23f, 0.22f)) {
+                assertEquals("$typo at $drift", expected, correct(typo, drift))
+            }
+        }
+        assertNull(correct("рйгг")) // Four taps, even though район fits.
+        assertNull(correct("рчгач")) // ручная and речная
+        assertNull(correct("помледмвие")) // последствие and the much rarer последившие
+        assertNull(correct("отсутствие"))
+        personal.addExplicit("отмумтвие", "ru")
+        assertNull(correct("отмумтвие"))
+        personal.removeOrBlock("присутствие", "ru")
+        assertNull(correct("примумтвие"))
+    }
+
+    @Test
+    fun mixedMissesRequireOneSpellingAcrossBothDictionaries() {
+        val geom = ruGeometry()
+        val personal = PersonalDictionary()
+        fun correct(vararg entries: Pair<String, Int>): String? {
+            val word = "рчгач"
+            val dict = TextWordlistDict.fromFrequencies(entries.toMap(), "ru", "test")
+            return decoder.decode(word.map { tapFor(geom, it) }, word, "ru", geom,
+                AdaptiveTouchProfile(), dict, personal, null).autocorrectWord
+        }
+        assertEquals("речная", correct("речная" to 150))
+        assertNull(correct("речная" to 150, "ручная" to 1))
+        personal.addExplicit("Ручная", "ru")
+        assertNull(correct("речная" to 150))
+        assertEquals("Ручная", correct("ручная" to 125))
+        assertEquals("Ручная", correct())
+    }
+
+    @Test
     fun resumedTypingCorrectsTheWholeWordAtEveryPrefixLength() {
         val ru = AospBinaryDict.fromFile(assetFile("main_ru.dict"), "ru")
         val geom = ruGeometry()

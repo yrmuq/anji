@@ -451,9 +451,13 @@ class SpatialBeamDecoder {
         )
 
         // A restored prefix is still part of the spelling once the user edits the word.
-        val recovered = if (loc == "ru" && dictionary != null && !literalIsKnown && top?.isFromPersonal != true &&
+        val checkMixed = primary == null && n >= 5
+        val spellingSource = dictionary ?: personalTrie
+        val recovered = if (loc == "ru" && spellingSource != null && !literalIsKnown &&
+            (checkMixed || dictionary != null && top?.isFromPersonal != true) &&
             n == literalWord.length && n >= 3 && (editedWord || touches.any { !it.synthetic })) {
-            recoverRussianSpelling(literalWord, dictionary, geometry, personalDictionary, primary, top)
+            recoverRussianSpelling(literalWord, spellingSource, geometry, personalDictionary, primary, top,
+                personalTrie, checkMixed)
         } else null
         val autocorrectWord = recovered ?: primary
         if (!suggestions) return TypingPredictions(emptyList(), autocorrectWord, null)
@@ -461,7 +465,9 @@ class SpatialBeamDecoder {
         // Build final 3-slot suggestion bar (center primary, left/right alternatives)
         val finalSuggestions = ArrayList<SuggestionCandidate>(3)
         if (recovered != null) {
-            finalSuggestions.add(sorted.firstOrNull { it.word == recovered } ?: SuggestionCandidate(recovered, top?.score ?: 0.0))
+            finalSuggestions.add(sorted.firstOrNull { it.word == recovered } ?: SuggestionCandidate(
+                recovered, top?.score ?: 0.0, isFromPersonal = personalDictionary.contains(recovered, loc),
+            ))
         } else if (top != null) {
             finalSuggestions.add(top)
         }
@@ -971,7 +977,7 @@ class SpatialBeamDecoder {
     /** Recover close spellings that the spatial search could not confidently commit. */
     private fun recoverRussianSpelling(
         literal: String, dictionary: TrieDictionary, geometry: LayoutGeometry, personal: PersonalDictionary,
-        primary: String?, top: SuggestionCandidate?,
+        primary: String?, top: SuggestionCandidate?, personalTrie: TrieDictionary?, checkMixed: Boolean,
     ): String? {
         val n = literal.length
         if (primary != null) {
@@ -984,13 +990,16 @@ class SpatialBeamDecoder {
                 c !in 'а'..'я' && c != 'ё'
             }) return null
         val typed = literal.lowercase()
-        val maxMisses = if (primary == null && n in 5..8) 3 else 1
+        val maxMisses = when {
+            !checkMixed -> 1
+            n <= 8 -> 3
+            else -> 2
+        }
         val impossible = maxMisses + 1
         val maxAfterSkip = when {
             n < 5 -> -1
             primary != null -> if (primary.length < n && n >= 8) 0 else -1
-            n < 8 -> 0
-            else -> 1
+            else -> 2
         }
         val buffer = CharArray(n + 1)
         var best: String? = null
@@ -998,19 +1007,29 @@ class SpatialBeamDecoder {
         var bestFrequency = 0
         var runnerUpFrequency = 0
         var closerSpelling = false
+        var mixedWord: String? = null
+        var mixedConflict = false
 
-        fun consider(word: String, edits: Int, frequency: Int) {
+        fun consider(word: String, edits: Int, frequency: Int, source: TrieDictionary) {
             if (edits !in 1..bestEdits || frequency <= 0) return
+            // Count even rare alternatives before ranking. One spelling in both dictionaries counts once.
+            val consecutiveMisses = if (edits == 3 && word.length == n && frequency >= 130) {
+                val first = typed.indices.first { typed[it] != word[it] }
+                first > 0 && first + 3 < n && (first..first + 2).all { typed[it] != word[it] }
+            } else false
+            if (checkMixed && (edits <= 2 || word.length > n || consecutiveMisses)) {
+                if (word.length <= n || edits == 1 || mixedWord != null && mixedWord != word) mixedConflict = true
+                else mixedWord = word
+            }
+            if (source === personalTrie || top?.isFromPersonal == true) return
+            // Leave existing corrections in charge when they would already choose a spelling.
+            if (word.length > n && (edits == 3 || edits == 2 && n < 8)) return
             if (edits < 3) closerSpelling = true
             val eligible = when {
                 edits == 1 && primary == null -> true
                 word.length > n -> frequency >= 50
                 edits == 1 -> frequency >= if (n >= 6) 50 else 130
-                edits == 3 && frequency >= 130 -> {
-                    val first = typed.indices.first { typed[it] != word[it] }
-                    first > 0 && first + 3 < n && (first..first + 2).all { typed[it] != word[it] }
-                }
-                else -> false
+                else -> consecutiveMisses
             }
             if (!eligible || personal.isBlocked(word, "ru") || word == best) return
             if (edits < bestEdits) {
@@ -1031,8 +1050,8 @@ class SpatialBeamDecoder {
             else -> impossible
         }
 
-        fun visit(ref: Int, depth: Int, direct: Int, omitted: Int) {
-            nodes@ for (node in dictionary.readChildren(ref)) {
+        fun visit(source: TrieDictionary, ref: Int, depth: Int, direct: Int, omitted: Int) {
+            nodes@ for (node in source.readChildren(ref)) {
                 val length = depth + node.text.length
                 if (node.text.isEmpty() || length > n + 1) continue
                 var exact = direct
@@ -1052,24 +1071,27 @@ class SpatialBeamDecoder {
                 }
                 if (node.frequency > 0) {
                     if (length == n && exact in 1..maxMisses) {
-                        consider(buffer.concatToString(0, length), exact, node.frequency)
+                        consider(buffer.concatToString(0, length), exact, node.frequency, source)
                     } else if (length == n + 1 && skipped <= maxAfterSkip) {
-                        consider(buffer.concatToString(0, length), skipped + 1, node.frequency)
+                        consider(buffer.concatToString(0, length), skipped + 1, node.frequency, source)
                     }
                 }
                 if (node.childRef >= 0 && (length < n || length == n && skipped <= maxAfterSkip)) {
-                    visit(node.childRef, length, exact, skipped)
+                    visit(source, node.childRef, length, exact, skipped)
                 }
             }
         }
-        visit(dictionary.rootRef, 0, 0, impossible)
+        visit(dictionary, dictionary.rootRef, 0, 0, impossible)
+        if (checkMixed && !mixedConflict && personalTrie != null && personalTrie !== dictionary) {
+            visit(personalTrie, personalTrie.rootRef, 0, 0, impossible)
+        }
         if (primary == null) {
             // A swapped pair or a doubled tap also represents one typing error.
             for (i in 1 until n) {
                 val a = typed[i - 1]
                 val b = typed[i]
                 val variant = if (a == b) typed.removeRange(i, i + 1) else typed.replaceRange(i - 1, i + 1, "$b$a")
-                consider(variant, 1, dictionary.lookupFrequency(variant))
+                consider(variant, 1, dictionary.lookupFrequency(variant), dictionary)
             }
         }
         // Only use a frequency lead to resolve competing single edits when no correction was chosen.
@@ -1077,7 +1099,7 @@ class SpatialBeamDecoder {
             if (primary != null || bestEdits != 1 || bestFrequency < runnerUpFrequency * MIN_FREQUENCY_RATIO) return null
         }
         if (bestEdits == 3 && closerSpelling) return null
-        val word = best ?: return null
+        val word = best ?: mixedWord?.takeUnless { mixedConflict || personal.isBlocked(it, "ru") } ?: return null
         return personal.savedEntry(word, "ru")?.word?.takeIf { it.any(Char::isUpperCase) } ?: applyCasePattern(word, literal)
     }
 
