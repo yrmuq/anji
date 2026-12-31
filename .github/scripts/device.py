@@ -5,7 +5,6 @@ from pathlib import Path
 import re
 import subprocess as sp
 import sys
-import tempfile
 import time
 import xml.etree.ElementTree as ET
 
@@ -273,24 +272,20 @@ def check_isolation():
             or '1' not in (shell('getprop ro.kernel.qemu'), shell('getprop ro.boot.qemu'))):
         raise RuntimeError('Isolation checks require the disposable Actions emulator')
     stable = app.removesuffix('.dev')
-    version = Path('VERSION').read_text().strip()
+    # Shared Android checks install the verified stable APK before running Anji's tests.
+    release = Path('coexist.apk')
     apk, = Path('dist').glob('*.apk')
     tools = Path(os.environ['ANDROID_HOME']) / 'build-tools' / '36.1.0'
     if not (tools/'apksigner').is_file():
         sp.run(['sdkmanager', 'build-tools;36.1.0'], check=True, timeout=180)
-    with tempfile.TemporaryDirectory() as tmp:
-        release = Path(tmp) / 'stable.apk'
-        url = f'https://github.com/yrmuq/anji/releases/download/v{version}/anji-{version}.apk'
-        sp.run(['curl', '-fsSL', '--retry', '3', '--max-time', '90', url, '-o', release], check=True)
-        signature = sp.check_output([tools/'apksigner', 'verify', '--print-certs', release], text=True)
-        cert = sp.check_output(['yq', '-r', '.android.release.certificate', '.github/project.yml'], text=True).strip()
-        assert 'Signer #1 certificate SHA-256 digest: ' + cert in signature.splitlines()
-        for file, package, name in [(release, stable, 'Anji'), (apk, app, 'Anji dev')]:
-            info = sp.check_output([tools/'aapt', 'dump', 'badging', file], text=True)
-            assert f"package: name='{package}'" in info
-            for suffix in ('', '-ru'):
-                assert f"application-label{suffix}:'{name}'" in info.splitlines()
-        device('install', str(release))
+    signature = sp.check_output([tools/'apksigner', 'verify', '--print-certs', release], text=True)
+    cert = sp.check_output(['yq', '-r', '.android.release.certificate', '.github/project.yml'], text=True).strip()
+    assert 'Signer #1 certificate SHA-256 digest: ' + cert in signature.splitlines()
+    for file, package, name in [(release, stable, 'Anji'), (apk, app, 'Anji dev')]:
+        info = sp.check_output([tools/'aapt', 'dump', 'badging', file], text=True)
+        assert f"package: name='{package}'" in info
+        for suffix in ('', '-ru'):
+            assert f"application-label{suffix}:'{name}'" in info.splitlines()
     stable_activity = stable + '/.ui.SettingsActivity'
     shell('am start -W -S -n ' + stable_activity)
     time.sleep(2)
@@ -304,6 +299,9 @@ def check_isolation():
     assert 'moonlight' in shell('cat ' + root + '/files/personal_dictionary.json')
     assert shell('stat -c %u ' + root) != shell('stat -c %u ' + stable_root)
     device('uninstall', app)
+    assert 'package:' + app not in shell('pm list packages ' + app).splitlines()
+    assert shell('sha256sum ' + stable_prefs + ' ' + stable_dict) == before
+    # Leave Dev installed for the shared removal and stable-marker check.
     device('install', 'previous.apk')
     start()
     shell('am force-stop ' + app)
@@ -311,9 +309,6 @@ def check_isolation():
     device('install', '-r', str(apk))
     start()
     assert 'sunbeam' in shell('cat ' + root + '/files/personal_dictionary.json')
-    assert shell('sha256sum ' + stable_prefs + ' ' + stable_dict) == before
-    device('uninstall', app)
-    assert 'package:' + app not in shell('pm list packages ' + app).splitlines()
     assert shell('sha256sum ' + stable_prefs + ' ' + stable_dict) == before
     shell('am start -W -S -n ' + stable_activity)
     time.sleep(2)

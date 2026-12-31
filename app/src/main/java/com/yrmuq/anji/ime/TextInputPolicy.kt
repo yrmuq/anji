@@ -13,11 +13,20 @@ internal fun preferLiteralInput(type: Int, imeOptions: Int): Boolean {
         InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD, InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD -> return true
     }
     if (type and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS == 0) return false
-    if (variation == InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT) return false
-    if (type and InputType.TYPE_TEXT_FLAG_MULTI_LINE == 0) return true
     return when (variation) {
-        InputType.TYPE_TEXT_VARIATION_SHORT_MESSAGE, InputType.TYPE_TEXT_VARIATION_LONG_MESSAGE -> false
-        InputType.TYPE_TEXT_VARIATION_NORMAL -> imeOptions and EditorInfo.IME_MASK_ACTION != EditorInfo.IME_ACTION_SEND
+        InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT, InputType.TYPE_TEXT_VARIATION_SHORT_MESSAGE,
+        InputType.TYPE_TEXT_VARIATION_LONG_MESSAGE -> false
+        InputType.TYPE_TEXT_VARIATION_NORMAL -> {
+            // Chat apps often draw their own Send button and leave the keyboard action unset.
+            val action = imeOptions and EditorInfo.IME_MASK_ACTION
+            val prose = InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
+            when (action) {
+                EditorInfo.IME_ACTION_SEND -> false
+                EditorInfo.IME_ACTION_NEXT, EditorInfo.IME_ACTION_PREVIOUS, EditorInfo.IME_ACTION_SEARCH -> true
+                else -> type and prose == 0
+            }
+        }
         else -> true
     }
 }
