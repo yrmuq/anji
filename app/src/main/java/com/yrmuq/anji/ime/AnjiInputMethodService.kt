@@ -1518,8 +1518,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         // Resolve Abyss autocorrect synchronously right on word boundary using warm trie cache.
         val singleLetter = original.length == 1 && loc == "ru" && startedBetweenWords &&
             separator.firstOrNull()?.let { it in " .,!?:;…" } == true
-        val corrected = if (dict != null && (singleLetter || original.length >= 2 &&
-                dict.lookupFrequency(original) < 100 && !personalDictionary.contains(original, loc))) {
+        val corrected = if (dict != null && (singleLetter || original.length >= 2)) {
             decoder.decode(
                 touches = touchesSnapshot,
                 literalWord = original,
@@ -1532,6 +1531,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                 mode = AutocorrectMode.ABYSS,
                 suggestions = false,
                 editedWord = edited,
+                trailingSeparator = separator,
             ).autocorrectWord
         } else null
         val committed = corrected ?: original
