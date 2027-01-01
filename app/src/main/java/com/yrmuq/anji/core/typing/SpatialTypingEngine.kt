@@ -342,12 +342,30 @@ class SpatialBeamDecoder {
         private const val CASE_EXACT_BONUS = 0.12
         private val RU_SENTENCE_STARTERS = setOf("нам", "нужно")
         private const val RU_SINGLE_LETTERS = "иоаяеу"
-        // The dictionary has no abbreviation flag. Keep ordinary words (им, рис) and units (см, кг) out.
+        // The dictionary does not distinguish abbreviations or unit symbols from ordinary words.
         private val RU_ABBREVIATIONS = setOf(
             "гл", "гр", "дн", "др", "кв", "кл", "кн", "пл", "пр", "св", "ст", "ул", "уч", "шт",
             "пн", "вт", "ср", "чт", "пт", "сб", "вс",
             "обл", "пос", "руб", "стр", "экз", "напр",
         )
+        // Keep ordinary words that also have a unit sense (на, in, bar) out of these lists.
+        private val RU_UNITS = setOf(
+            "мм", "см", "дм", "км", "мкм", "нм", "га", "кв", "куб", "мл", "мкл", "дл", "сл", "гл",
+            "мкг", "мг", "кг", "гр", "кгс", "кт", "шт", "руб", "коп",
+            "нс", "мкс", "мс", "сек", "мин", "сут", "нед", "мес", "гц", "кгц", "мгц", "ггц", "тгц",
+            "па", "гпа", "кпа", "мпа", "атм", "дж", "кдж", "мдж", "ккал", "эв",
+            "вт", "мвт", "квт", "гвт", "мв", "мкв", "ма", "мка", "ач", "мач", "втч", "квтч", "ом",
+            "мкф", "нф", "пф", "вб", "тл", "лм", "лк", "кд", "бк", "зв",
+            "кб", "мб", "гб", "тб", "пб", "кбит", "мбит", "гбит", "тбит", "кбайт", "мбайт", "гбайт", "тбайт",
+        )
+        private val EN_UNITS = setOf(
+            "mm", "cm", "dm", "km", "nm", "ha", "ft", "yd", "mi", "sq", "ml", "cl", "dl", "gal",
+            "mg", "mcg", "kg", "oz", "lb", "lbs", "mph", "kph", "fps", "ms", "ns", "sec", "min", "hr", "hrs",
+            "hz", "khz", "mhz", "ghz", "thz", "kpa", "mpa", "hpa", "psi", "atm", "kj", "mj", "kcal",
+            "kw", "mw", "gw", "wh", "kwh", "kv", "mv", "ma", "mah", "ohm", "lm", "lx", "db",
+            "kb", "mb", "gb", "tb", "pb", "kbit", "mbit", "gbit", "kbps", "mbps", "gbps",
+        )
+        private val RU_EXCLUDED = RU_ABBREVIATIONS + RU_UNITS
     }
 
     @JvmOverloads
@@ -364,6 +382,7 @@ class SpatialBeamDecoder {
         suggestions: Boolean = true,
         editedWord: Boolean = false,
         trailingSeparator: String = "",
+        followsNumber: Boolean = false,
     ): TypingPredictions {
         if (literalWord.length !in 1..MAX_WORD_LENGTH || touches.size !in 1..MAX_WORD_LENGTH ||
             isSupplemental(literalWord, locale) ||
@@ -373,22 +392,35 @@ class SpatialBeamDecoder {
         }
 
         val loc = locale.lowercase()
+        val units = when (loc) {
+            "ru" -> RU_UNITS
+            "en" -> EN_UNITS
+            else -> emptySet()
+        }
+        val key = literalWord.lowercase()
+        val hasPeriod = trailingSeparator.startsWith('.')
+        val dottedAbbreviation = loc == "ru" && hasPeriod && key in RU_ABBREVIATIONS
+        if (dottedAbbreviation || followsNumber && (key.length == 1 || key in units)) {
+            return TypingPredictions(emptyList(), null, null)
+        }
+        val excluded = when {
+            loc == "ru" && !hasPeriod -> if (followsNumber) RU_ABBREVIATIONS else RU_EXCLUDED
+            !followsNumber -> units
+            else -> emptySet()
+        }
         val singleLetter = if (literalWord.length == 1 && loc == "ru" && dictionary != null) {
             correctSingleLetter(literalWord, touches, geometry, personalDictionary)
         } else null
         if (literalWord.length == 1 && !suggestions) return TypingPredictions(emptyList(), singleLetter, null)
-        val abbreviation = loc == "ru" && literalWord.length in 2..4 && literalWord.lowercase() in RU_ABBREVIATIONS
-        val hasPeriod = trailingSeparator.startsWith('.')
-        if (abbreviation && hasPeriod) return TypingPredictions(emptyList(), null, null)
-
-        // Apply the commit fast path only after accounting for the actual separator.
-        val literalFreq = if (abbreviation) 0 else dictionary?.lookupFrequency(literalWord) ?: 0
+        // An unknown spelling such as дл should still receive the ordinary typo search.
+        val rawFrequency = dictionary?.lookupFrequency(literalWord) ?: 0
+        val abbreviation = key in excluded && (rawFrequency > 0 || loc == "ru" && key in RU_ABBREVIATIONS)
+        val literalFreq = if (abbreviation) 0 else rawFrequency
         if (!suggestions && literalFreq >= 100) return TypingPredictions(emptyList(), null, null)
         val literalInPersonal = personalDictionary.contains(literalWord, loc)
         if (!suggestions && literalInPersonal) return TypingPredictions(emptyList(), null, null)
         val literalIsKnown = (literalFreq > 0 && !personalDictionary.isBlocked(literalWord, loc)) || literalInPersonal
         val bareAbbreviation = abbreviation && !literalInPersonal
-        val excluded = if (loc == "ru" && !hasPeriod) RU_ABBREVIATIONS else emptySet()
         val adjustedTaps = touches.map { tap ->
             if (tap.synthetic) tap.x to tap.y
             else adaptiveProfile.adjustTouch(loc, tap.x, tap.y, geometry, tap.literalChar)
@@ -487,8 +519,9 @@ class SpatialBeamDecoder {
             (checkMixed || dictionary != null && top?.isFromPersonal != true) &&
             n == literalWord.length && n >= 3 && (editedWord || touches.any { !it.synthetic }) &&
             isRussianSpelling(literalWord)) {
-            val correction = recoverRussianSpelling(literalWord, spellingSource, geometry, personalDictionary, primary,
-                top, personalTrie, checkMixed, excluded) ?: primary
+            val correction = recoverVerbEnding(literalWord, geometry, spellingSource, personalDictionary, primary)
+                ?: recoverRussianSpelling(literalWord, spellingSource, geometry, personalDictionary, primary,
+                    top, personalTrie, checkMixed, excluded) ?: primary
             if (n == 5 && correction != null && correction.length <= n && dictionary != null &&
                 !isSingleEdit(literalWord, correction) && !personalDictionary.contains(correction, loc)) {
                 reviewOmission(literalWord, correction, dictionary, personalTrie, geometry, personalDictionary)
@@ -1058,6 +1091,31 @@ class SpatialBeamDecoder {
         if (bestFrequency < current) return correction
         if (bestFrequency < runnerUp * MIN_FREQUENCY_RATIO) return null
         return russianSpellingCase(word, literal, personal)
+    }
+
+    // A missing final soft sign and a neighboring vowel miss can make a shorter noun win.
+    private fun recoverVerbEnding(
+        literal: String, geometry: LayoutGeometry, dictionary: TrieDictionary, personal: PersonalDictionary,
+        primary: String?,
+    ): String? {
+        if (literal.length !in 4 until MAX_WORD_LENGTH || !literal.endsWith('ш')) return null
+        val typed = literal.lowercase()
+        val stem = typed.dropLast(2)
+        val vowel = typed[typed.lastIndex - 1]
+        fun available(word: String) = !personal.isBlocked(word, "ru") &&
+            (dictionary.lookupFrequency(word) > 0 || personal.contains(word, "ru"))
+
+        if (vowel in "еиё" && available(typed + 'ь')) return russianSpellingCase(typed + 'ь', literal, personal)
+        if (primary != null && isSingleEdit(typed, primary)) return null
+        var best: String? = null
+        for (ending in "еиё") {
+            if (vowel == ending || !areNeighbors(vowel, ending, geometry)) continue
+            val word = stem + ending + "шь"
+            if (!available(word)) continue
+            if (best != null) return null
+            best = word
+        }
+        return best?.let { russianSpellingCase(it, literal, personal) }
     }
 
     /** Recover close spellings that the spatial search could not confidently commit. */

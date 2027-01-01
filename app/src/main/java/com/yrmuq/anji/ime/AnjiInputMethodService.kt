@@ -108,6 +108,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     private var literalField = false
     private var protectedToken = false
     private var startedBetweenWords = false
+    private var followsNumber = false
     private var saving = false
     private var swipeCounter: TextView? = null
     private lateinit var deepSeekPlugin: DeepSeekPlugin
@@ -1435,6 +1436,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         if (!edit.matches(window, activePack) || currentInputConnection !== ic) return
         if (!ic.setComposingRegion(edit.end - edit.text.length, edit.end)) return
         previousWord = AdjacentWordExtractor.extract(window.before, activePack::isWordChar).previousWord
+        followsNumber = TokenGuard.followsNumber(window.before, edit.text.length)
         protectedToken = false
         startedBetweenWords = false
         editedWord = edit
@@ -1445,6 +1447,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         previousWord = null
         protectedToken = true
         startedBetweenWords = false
+        followsNumber = false
         val nearby = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             ic.getSurroundingText(128, 128, 0)?.let {
                 if (it.offset == -1) {
@@ -1459,6 +1462,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         composingSuffix = after.takeWhile(activePack::isWordChar)
         protectedToken = TokenGuard.protectsWord(before, after, prefix.length, composingSuffix.length)
         startedBetweenWords = TokenGuard.allowsSingleLetter(before, after)
+        followsNumber = TokenGuard.followsNumber(before, prefix.length)
         previousWord = extracted.previousWord
         if (prefix.isEmpty()) return
         if (prefix.length >= SpatialBeamDecoder.MAX_WORD_LENGTH || !reattachComposingSpan(ic, prefix)) {
@@ -1532,6 +1536,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                 suggestions = false,
                 editedWord = edited,
                 trailingSeparator = separator,
+                followsNumber = followsNumber,
             ).autocorrectWord
         } else null
         val committed = corrected ?: original
@@ -1605,6 +1610,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
     }
 
     private fun resetComposingState(clearPreviousWord: Boolean) {
+        followsNumber = false
         composingSuffix = ""
         if (clearPreviousWord) editedWord = null
         composingText.setLength(0)
