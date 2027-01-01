@@ -153,17 +153,16 @@ def capture_save_scenarios():
     assert typed().endswith('. привет '), 'Autocorrection or its trailing space was lost'
     type_keys([backspace, backspace], 'undo')
     assert typed().endswith('. првиет'), 'Backspace did not restore the typed spelling'
-    type_keys([(168, 405)], 'inside-word')
 
     # Switching to ?123 must preserve the misspelling until the closing bracket is tapped.
-    shell('input keyevent KEYCODE_MOVE_END')
     typo = [(540, 1890), (636, 1890), (540, 1890), (452, 2040), (348, 1890),
             (732, 1890), (716, 2040), (540, 1745), (636, 1890)]
-    symbols, bracket = (90, 2180), (910, 1890)
-    shell('; '.join(f'input tap {x} {y}' for x, y in [space, *typo, symbols]))
+    switch_layout, bracket = (90, 2180), (910, 1890)
+    shell('; '.join(f'input tap {x} {y}' for x, y in [space, *typo, switch_layout]))
     assert typed().endswith(' рормально'), 'The symbol layer changed the pending word'
     shell(f'input tap {bracket[0]} {bracket[1]}')
     assert typed().endswith(' нормально)'), 'The closing bracket did not commit the correction'
+    type_keys([switch_layout, (168, 405)], 'inside-word')
 
 
 def exercise_data(theme):
