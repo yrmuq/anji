@@ -10,7 +10,6 @@ internal enum class SaveWordTrigger {
 
 internal object SaveWordBanner {
     const val CONTEXT = 128
-    private const val PUNCTUATION = ".,!?;:…»”’)]}\""
 
     fun wordAtCursor(before: String, after: String, pack: LanguagePack, trigger: SaveWordTrigger): String? {
         var end = before.length
@@ -22,7 +21,7 @@ internal object SaveWordBanner {
         if (trigger == SaveWordTrigger.CURSOR && right == 0 && after.firstOrNull().isTokenChar()) return null
         if (right == 0) {
             if (end > 0 && before[end - 1] == ' ') end--
-            while (end > 0 && before[end - 1] in PUNCTUATION) end--
+            while (end > 0 && TokenGuard.isPunctuation(before[end - 1])) end--
         }
         var start = end
         while (start > 0 && pack.isWordChar(before[start - 1])) start--
@@ -71,6 +70,9 @@ internal class SaveWordCursor {
 
 
 internal object TokenGuard {
+    private const val PUNCTUATION = ".,!?;:…»”’()[]{}<>\""
+
+    fun isPunctuation(ch: Char) = ch in PUNCTUATION
     fun startsAddress(separator: Char) = separator.isDigit() || separator in "@#_/:\\"
 
     // Read the same line before the whole word, including any prefix restored after an edit.

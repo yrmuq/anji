@@ -122,6 +122,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
     private var isSensitiveField = false
     private val currentTouches = ArrayList<TouchSample>()
+    private var composingGeometry: LayoutGeometry? = null
     private val composingText = StringBuilder()
     private var composingSuffix = ""
     private var editedWord: EditedWord? = null
@@ -905,7 +906,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         when (spec.action) {
             KeyAction.SHIFT -> handleShiftTap()
             KeyAction.SYMBOLS -> {
-                commitComposingAsIs(ic)
+                // A layer switch does not finish a word. The next key may be a bracket or part of an address.
                 activeLayer = KeyboardLayer.SYMBOLS
                 applyThemeAndLayout()
             }
@@ -1162,6 +1163,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                 composingText.append(text)
                 if (ic.setComposingText(composingText.toString(), 1)) {
                     editorHasComposingSpan = true
+                    if (currentTouches.isEmpty()) composingGeometry = keyboardView.geometry
                     currentTouches.add(TouchSample(touchX, touchY, text[0], synthetic = synthetic))
                 } else {
                     ic.finishComposingText()
@@ -1179,7 +1181,9 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
             refreshSaveBanner(SaveWordTrigger.TYPING)
         } else {
             detachStaleComposingIfCursorMoved(ic)
-            if (text.length == 1 && text[0] in ".,!?;:…") resumeEditedWord(ic) else editedWord = null
+            val punctuation = text.singleOrNull()?.let(TokenGuard::isPunctuation) == true
+            if (punctuation) resumeEditedWord(ic) else editedWord = null
+            if (activeLayer != KeyboardLayer.LETTERS && !punctuation && text != "...") commitComposingAsIs(ic)
             // Delay the decision on a first dot until Space, Enter or the next character.
             if (text == "." && composingText.isNotEmpty() && !composingText.endsWith(".") && !protectedToken) {
                 if (editorHasComposingSpan && ic.setComposingText(composingText.toString() + ".", 1)) {
@@ -1196,7 +1200,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                 ic.finishComposingText()
                 if (!ic.commitText(text, 1)) return
                 bannerCursor.expectEdit(text.length)
-                lastAutoCorrection = if (text.length == 1 && text[0] in ".,!?;:…") {
+                lastAutoCorrection = if (punctuation) {
                     lastAutoCorrection?.appendSeparator(text, bannerCursor.position)
                 } else null
             }
@@ -1374,6 +1378,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                 if (composingText.isEmpty()) {
                     if (editorHasComposingSpan) ic.finishComposingText()
                     editorHasComposingSpan = false
+                    composingGeometry = null
                     composingSuffix = ""
                 }
             } finally {
@@ -1477,7 +1482,10 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         composingText.setLength(0)
         composingText.append(prefix)
         currentTouches.clear()
-        val geom = keyboardView.geometry
+        val visible = keyboardView.geometry
+        val geom = if (activeLayer == KeyboardLayer.LETTERS) visible else
+            LayoutBuilder.computeGeometry(activePack.letterRows, visible.width, visible.height)
+        composingGeometry = geom
         for (ch in prefix) {
             val bounds = geom.keyForChar(ch)
             currentTouches.add(
@@ -1511,6 +1519,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         val original = composing.removeSuffix(".")
         val separator = if (composing.length != original.length) ".$trailingSeparator" else trailingSeparator
         val touchesSnapshot = currentTouches
+        val geometry = composingGeometry ?: keyboardView.geometry
         val loc = activePack.code
         val wordEnd = bannerCursor.position - (composing.length - original.length)
         val edited = editedWord?.let { it.text == original && it.end == wordEnd } == true
@@ -1521,13 +1530,13 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
 
         // Resolve Abyss autocorrect synchronously right on word boundary using warm trie cache.
         val singleLetter = original.length == 1 && loc == "ru" && startedBetweenWords &&
-            separator.firstOrNull()?.let { it in " .,!?:;…" } == true
+            separator.firstOrNull()?.let { it == ' ' || TokenGuard.isPunctuation(it) } == true
         val corrected = if (dict != null && (singleLetter || original.length >= 2)) {
             decoder.decode(
                 touches = touchesSnapshot,
                 literalWord = original,
                 locale = loc,
-                geometry = keyboardView.geometry,
+                geometry = geometry,
                 adaptiveProfile = touchProfile,
                 dictionary = dict,
                 personalDictionary = personalDictionary,
@@ -1575,7 +1584,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
                     }
                 }
                 if (touchReady && touchesSnapshot.size == committed.length) {
-                    touchProfile.learnFromCommittedWord(loc, committed, touchesSnapshot, keyboardView.geometry)
+                    touchProfile.learnFromCommittedWord(loc, committed, touchesSnapshot, geometry)
                 }
                 lastTypedWord = committed
                 markLearningDirtyAndMaybePersist()
@@ -1615,6 +1624,7 @@ class AnjiInputMethodService : InputMethodService(), KeyboardCanvasView.Listener
         if (clearPreviousWord) editedWord = null
         composingText.setLength(0)
         currentTouches.clear()
+        composingGeometry = null
         editorHasComposingSpan = false
         offerSaveWord = null
         if (clearPreviousWord) forgetTypingContext()

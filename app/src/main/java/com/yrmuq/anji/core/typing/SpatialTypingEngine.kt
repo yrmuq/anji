@@ -341,6 +341,9 @@ class SpatialBeamDecoder {
         private const val TRANSPOSITION_COST = 1.45
         private const val CASE_EXACT_BONUS = 0.12
         private val RU_SENTENCE_STARTERS = setOf("нам", "нужно")
+        private val RU_BEFORE_ONO = setOf(
+            "вот", "где", "как", "когда", "куда", "откуда", "почему", "зачем", "что", "чтобы", "если", "пусть", "пока",
+        )
         private const val RU_SINGLE_LETTERS = "иоаяеу"
         // The dictionary does not distinguish abbreviations or unit symbols from ordinary words.
         private val RU_ABBREVIATIONS = setOf(
@@ -431,10 +434,11 @@ class SpatialBeamDecoder {
         val minAllowedLen = (n - MAX_LENGTH_DELTA).coerceAtLeast(if (n >= 2) 2 else 1)
         val maxAllowedLen = n + MAX_LENGTH_DELTA
 
-        val checkRussianNeighbor = loc == "ru" && literalIsKnown && !literalInPersonal &&
+        val interjection = key == "ого" && trailingSeparator.firstOrNull()?.let { it in "!?…,)" } == true
+        val checkRussianNeighbor = loc == "ru" && literalIsKnown && !literalInPersonal && !interjection &&
             literalFreq in 1..99 && n >= 3 && literalWord.length == n && literalWord.drop(1).all { it.isLowerCase() }
         val bigramBoosts = contextBoosts(
-            previousWord, loc, dictionary, personalDictionary, geometry,
+            previousWord, loc, dictionary, personalDictionary, geometry, touches,
             knownNeighbor = literalWord.takeIf { checkRussianNeighbor },
         )
 
@@ -569,6 +573,7 @@ class SpatialBeamDecoder {
         dictionary: TrieDictionary?,
         personal: PersonalDictionary,
         geometry: LayoutGeometry,
+        touches: List<TouchSample>,
         knownNeighbor: String?,
     ): Map<String, Double> {
         val boosts = HashMap<String, Double>()
@@ -579,9 +584,11 @@ class SpatialBeamDecoder {
             }
         }
 
-        // Fill gaps in Russian sentence starts and dative phrases with one ordinary bigram's weight.
+        // Give common Russian phrases missing from the dictionary one ordinary bigram's weight.
         if (knownNeighbor != null) {
             val hints = when {
+                knownNeighbor.equals("ого", ignoreCase = true) &&
+                    (previousWord?.lowercase() in RU_BEFORE_ONO || nearLeftEdge(touches[1], geometry)) -> setOf("оно")
                 previousWord.isNullOrBlank() -> RU_SENTENCE_STARTERS
                 previousWord.equals("к", ignoreCase = true) || "мне" in boosts -> setOf("нам")
                 else -> emptySet()
@@ -1292,6 +1299,12 @@ class SpatialBeamDecoder {
         val word = best?.toString() ?: return null
         if (nearest > 0.85f * 0.85f || second - nearest < 0.12f || personal.isBlocked(word, "ru")) return null
         return applyCasePattern(word, typed)
+    }
+
+    private fun nearLeftEdge(tap: TouchSample, geometry: LayoutGeometry): Boolean {
+        if (tap.synthetic) return false
+        val key = geometry.keyForChar(tap.literalChar) ?: return false
+        return tap.x <= key.centerX - key.width * 0.30f
     }
 
     private fun isSingleNeighborMiss(typed: String, word: String, geometry: LayoutGeometry): Boolean {

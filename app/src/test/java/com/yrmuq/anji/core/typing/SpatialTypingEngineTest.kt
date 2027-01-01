@@ -586,6 +586,42 @@ class SpatialTypingEngineTest {
     }
 
     @Test
+    fun prefersOnoInPhrasesAndNearTheSharedKeyEdgeButPreservesInterjections() {
+        val ru = AospBinaryDict.fromFile(assetFile("main_ru.dict"), "ru")
+        val geom = ruGeometry()
+        val personal = PersonalDictionary()
+        fun correct(word: String, previous: String? = null, offset: Float = 0f, separator: String = " ",
+                    synthetic: Boolean = false, suggestions: Boolean = false): String? {
+            val taps = word.mapIndexed { i, ch ->
+                tapFor(geom, ch, if (i == 1) offset else 0f).copy(synthetic = synthetic)
+            }
+            return decoder.decode(taps, word, "ru", geom, AdaptiveTouchProfile(), ru, personal, previous,
+                suggestions = suggestions, trailingSeparator = separator).autocorrectWord
+        }
+        for (previous in listOf("Вот", "где", "если", "как", "почему")) {
+            assertEquals(previous, "оно", correct("ого", previous))
+            assertEquals("Оно", correct("Ого", previous, suggestions = true))
+        }
+        assertEquals("оно", correct("ого", offset = -0.36f))
+        assertEquals("оно", correct("огно"))
+        assertNull(correct("ого"))
+        assertNull(correct("Ого", offset = -0.1f))
+        assertNull(correct("ого", offset = 0.4f))
+        assertNull(correct("ого", offset = -0.36f, synthetic = true))
+        for (mark in listOf("!", "?", "…", ",", ")")) assertNull(correct("Ого", "вот", -0.36f, mark))
+        assertNull(correct("оно", offset = 0.45f))
+        assertNull(correct("ОГО", "вот"))
+        personal.recordBigram("вот", "ого", "ru")
+        assertEquals("оно", correct("ого", "вот"))
+        personal.recordBigram("вот", "ого", "ru")
+        assertNull(correct("ого", "вот"))
+        personal.addExplicit("ого", "ru")
+        assertNull(correct("ого", "если", -0.36f))
+        personal.removeOrBlock("оно", "ru")
+        assertNull(correct("ого", "как"))
+    }
+
+    @Test
     fun twoLetterTyposPreferViableTwoLetterCorrectionsBeforeLongerCompletions() {
         for ((locale, typo, short, long) in listOf(
             listOf("ru", "дл", "до", "для"),
@@ -1224,6 +1260,36 @@ class SpatialTypingEngineTest {
         assertNull(correct("ФСБ"))
         assertNull(correct("я".repeat(4096)))
         for (word in listOf("Anji", "APK", "café", "niño", "façade")) assertNull(correct(word, true))
+    }
+
+    @Test
+    fun bracketsFinishMisspelledWordsAndUndoOneCharacterAtATime() {
+        val ru = AospBinaryDict.fromFile(assetFile("main_ru.dict"), "ru")
+        val geom = ruGeometry()
+        val typo = "рормально"
+        val word = "нормально"
+        val taps = typo.map { tapFor(geom, it) }
+        fun correct(separator: String, edited: Boolean = false) = decoder.decode(
+            if (edited) taps.map { it.copy(synthetic = true) } else taps, typo, "ru", geom,
+            AdaptiveTouchProfile(), ru, PersonalDictionary(), null, suggestions = false, editedWord = edited,
+            trailingSeparator = separator,
+        ).autocorrectWord
+        for (bracket in "()[]{}<>") {
+            assertTrue(TokenGuard.isPunctuation(bracket))
+            assertEquals(word, correct(bracket.toString()))
+            assertEquals(word, correct(bracket.toString(), edited = true))
+        }
+        for (ch in "2@#_/-") assertTrue(!TokenGuard.isPunctuation(ch))
+        val first = LastAutoCorrection(typo, word, ")", "ru", word.length + 1)
+        var state = requireNotNull(first.appendSeparator(")", word.length + 2)?.appendSeparator(" ", word.length + 3))
+        for (tail in listOf(")) ", "))", ")")) {
+            val action = AutocorrectUndoTracker.resolveBackspace(state, word + tail, word.length + tail.length)
+                as BackspaceUndoAction.DeleteSeparatorOnly
+            assertEquals(1, action.separatorLength)
+            state = action.updatedState
+        }
+        val undo = AutocorrectUndoTracker.resolveBackspace(state, word, word.length) as BackspaceUndoAction.RevertWord
+        assertEquals(typo, undo.originalTyped)
     }
 
     @Test
