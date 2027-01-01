@@ -222,6 +222,10 @@ androidComponents {
 
 tasks.withType<Test>().configureEach {
     dependsOn(fetchBundledDictionaries)
+    inputs.dir(fetchBundledDictionaries.flatMap { it.outputDir })
+    val qualityDir = layout.buildDirectory.dir("reports/abyss/$name")
+    outputs.dir(qualityDir)
+    systemProperty("anji.qualityDir", qualityDir.get().asFile.absolutePath)
     systemProperty(
         "anji.dictDir",
         layout.buildDirectory.dir("generated/anji-assets/dictionaries").get().asFile.absolutePath,

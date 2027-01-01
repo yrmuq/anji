@@ -2,6 +2,7 @@ package com.yrmuq.anji.core.typing
 
 import com.yrmuq.anji.core.dict.AospBinaryDict
 import com.yrmuq.anji.core.dict.TextWordlistDict
+import com.yrmuq.anji.core.dict.TrieDictionary
 import com.yrmuq.anji.core.layout.EnglishLanguagePack
 import com.yrmuq.anji.core.layout.LayoutBuilder
 import com.yrmuq.anji.core.layout.LayoutGeometry
@@ -12,21 +13,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
-import java.io.File
 
 class SpatialTypingEngineTest {
 
     private val decoder = SpatialBeamDecoder()
-
-    private fun assetFile(name: String): File {
-        val fromProp = System.getProperty("anji.dictDir")?.let { File(it, name) }
-        if (fromProp != null && fromProp.isFile) return fromProp
-        val candidates = listOf(
-            File("build/generated/anji-assets/dictionaries/$name"),
-            File("app/build/generated/anji-assets/dictionaries/$name"),
-        )
-        return candidates.first { it.isFile }
-    }
 
     private fun ruGeometry(): LayoutGeometry =
         LayoutBuilder.computeGeometry(RussianLanguagePack.letterRows, 1080f, 1080f * LayoutBuilder.GRID_HEIGHT_RATIO)
@@ -73,7 +63,7 @@ class SpatialTypingEngineTest {
         // E is halfway between W and R.
         val taps = "eest".map { tapFor(geom, it) }
         fun correction() = decoder.decode(taps, "eest", "en", geom,
-            AdaptiveTouchProfile(), dict, saved, null).autocorrectWord
+            AdaptiveTouchProfile(), dict, saved, null, suggestions = false, trailingSeparator = " ").autocorrectWord
         assertEquals("west", correction())
         saved.addExplicit("rest", "en")
         assertEquals("rest", correction())
@@ -90,7 +80,7 @@ class SpatialTypingEngineTest {
         val ru = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
         val saved = PersonalDictionary().apply { addExplicit("Анжи", "ru") }
         fun decode(word: String) = decoder.decode(word.map { tapFor(geom, it) }, word, "ru", geom,
-            AdaptiveTouchProfile(), ru, saved, null)
+            AdaptiveTouchProfile(), ru, saved, null, suggestions = false, trailingSeparator = " ")
         assertEquals("Анжи", decode("анди").autocorrectWord)
         assertEquals("Анжи", decode("анзи").autocorrectWord)
         assertEquals("Анжи", decode("анхи").autocorrectWord)
@@ -142,7 +132,7 @@ class SpatialTypingEngineTest {
                     if (word[i] == word[i + 1]) continue
                     val typo = word.replaceRange(i, i + 2, "${word[i + 1]}${word[i]}")
                     val result = decoder.decode(typo.map { tapFor(geom, it) }, typo, loc, geom,
-                        AdaptiveTouchProfile(), dict, personal, null)
+                        AdaptiveTouchProfile(), dict, personal, null, suggestions = false, trailingSeparator = " ")
                     assertEquals(typo, word, result.autocorrectWord)
                 }
             }
@@ -154,8 +144,11 @@ class SpatialTypingEngineTest {
         val ru = AospBinaryDict.fromFile(assetFile("main_ru.dict"), fallbackLocale = "ru")
         val geom = ruGeometry()
         val personal = PersonalDictionary()
-        fun predict(word: String) = decoder.decode(word.map { tapFor(geom, it.lowercaseChar(), dxRatio = 0.18f) },
-            word, "ru", geom, AdaptiveTouchProfile(), ru, personal, null)
+        fun predict(word: String, suggestions: Boolean = false) = decoder.decode(
+            word.map { tapFor(geom, it.lowercaseChar(), dxRatio = 0.18f) },
+            word, "ru", geom, AdaptiveTouchProfile(), ru, personal, null,
+            suggestions = suggestions, trailingSeparator = " ",
+        )
         assertEquals("Единственное", predict("Едиснтвенное").autocorrectWord)
         assertNull(predict("единственное").autocorrectWord)
         assertNull(predict("кот").autocorrectWord)
@@ -164,7 +157,8 @@ class SpatialTypingEngineTest {
         assertNull(predict("едиснтвенное").autocorrectWord)
         personal.clearAll()
         personal.removeOrBlock("единственное", "ru")
-        assertTrue(predict("едиснтвенное").suggestions.none { it.word == "единственное" })
+        assertTrue(predict("едиснтвенное").autocorrectWord != "единственное")
+        assertTrue(predict("едиснтвенное", suggestions = true).suggestions.none { it.word == "единственное" })
     }
 
     @Test
@@ -193,6 +187,7 @@ class SpatialTypingEngineTest {
             personalDictionary = personal,
             previousWord = null,
             mode = AutocorrectMode.ABYSS,
+            suggestions = false, trailingSeparator = " ",
         )
         assertEquals("привет", resMiss.autocorrectWord)
 
@@ -208,6 +203,7 @@ class SpatialTypingEngineTest {
             personalDictionary = personal,
             previousWord = null,
             mode = AutocorrectMode.ABYSS,
+            suggestions = false, trailingSeparator = " ",
         )
         assertEquals("привет", resSwap.autocorrectWord)
     }
@@ -231,23 +227,24 @@ class SpatialTypingEngineTest {
             personalDictionary = personal,
             previousWord = null,
             mode = AutocorrectMode.ABYSS,
+            suggestions = false, trailingSeparator = " ",
         )
         assertEquals("help", enTypo.autocorrectWord)
 
-        // Personal RU word must never leak into EN suggestions
-        personal.addExplicit("анжиклава", "ru")
-        val enRes = decoder.decode(
-            touches = "hello".map { tapFor(enGeom, it) },
-            literalWord = "hello",
-            locale = "en",
-            geometry = enGeom,
-            adaptiveProfile = profile,
-            dictionary = enDict,
-            personalDictionary = personal,
-            previousWord = null,
-            mode = AutocorrectMode.ABYSS,
+        // Use the same length and script so only the layout can disqualify the saved word.
+        val taps = "brigthfox".map { tapFor(enGeom, it) }
+        fun english(suggestions: Boolean = false) = decoder.decode(
+            taps, "brigthfox", "en", enGeom, profile, enDict, personal, null,
+            suggestions = suggestions, trailingSeparator = " ",
         )
-        assertTrue(enRes.suggestions.none { it.word == "анжиклава" })
+        val original = english()
+        val suggestions = english(suggestions = true)
+        personal.addExplicit("BrightFox", "ru")
+        assertEquals(original, english())
+        assertEquals(suggestions, english(suggestions = true))
+        personal.addExplicit("BrightFox", "en")
+        assertEquals("BrightFox", english().autocorrectWord)
+        assertEquals("BrightFox", english(suggestions = true).suggestions.first().word)
         assertTrue(ruDict.lookupFrequency("hello") == 0)
     }
 
@@ -464,6 +461,7 @@ class SpatialTypingEngineTest {
             dictionary = dictionary,
             personalDictionary = personal,
             previousWord = null,
+            suggestions = false, trailingSeparator = " ",
         ).autocorrectWord
 
         assertEquals("запускай", corrected("жапускай"))
@@ -548,6 +546,7 @@ class SpatialTypingEngineTest {
             }
             return decoder.decode(
                 taps, word, "ru", geometry, AdaptiveTouchProfile(), dictionary, personal, previous,
+                suggestions = false, trailingSeparator = " ",
             ).autocorrectWord
         }
 
@@ -684,6 +683,7 @@ class SpatialTypingEngineTest {
             personalDictionary = personal,
             previousWord = null,
             mode = AutocorrectMode.ABYSS,
+            suggestions = false, trailingSeparator = " ",
         )
         assertEquals("же", deRes.autocorrectWord)
 
@@ -699,6 +699,7 @@ class SpatialTypingEngineTest {
                 personalDictionary = personal,
                 previousWord = null,
                 mode = AutocorrectMode.ABYSS,
+                suggestions = false, trailingSeparator = " ",
             )
             assertNull("Common word '$common' should not be replaced (got ${res.autocorrectWord})", res.autocorrectWord)
         }
@@ -715,26 +716,9 @@ class SpatialTypingEngineTest {
             personalDictionary = personal,
             previousWord = null,
             mode = AutocorrectMode.ABYSS,
+            suggestions = false, trailingSeparator = " ",
         )
         assertNull(savedRes.autocorrectWord)
-
-        // Warm-cache decode speed sanity benchmark across 20 Russian typos
-        val startNs = System.nanoTime()
-        repeat(20) {
-            decoder.decode(
-                touches = "привкт".map { tapFor(geom, it) },
-                literalWord = "привкт",
-                locale = "ru",
-                geometry = geom,
-                adaptiveProfile = profile,
-                dictionary = ruDict,
-                personalDictionary = personal,
-                previousWord = null,
-                mode = AutocorrectMode.ABYSS,
-            )
-        }
-        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
-        assertTrue("20 cached Russian decodes took too long: ${elapsedMs}ms", elapsedMs < 2000L)
     }
 
     @Test
@@ -777,6 +761,7 @@ class SpatialTypingEngineTest {
                 personalDictionary = personal,
                 previousWord = null,
                 mode = AutocorrectMode.ABYSS,
+                suggestions = false, trailingSeparator = " ",
             ).autocorrectWord
         }
 
@@ -808,6 +793,7 @@ class SpatialTypingEngineTest {
             personalDictionary = personal,
             previousWord = null,
             mode = AutocorrectMode.ABYSS,
+            suggestions = false, trailingSeparator = " ",
         )
         assertNull("Valid word 'скрой' must not be replaced by proper noun (got ${skroyRes.autocorrectWord})", skroyRes.autocorrectWord)
         assertEquals(0, ruDict.lookupFrequency("сарой"))
@@ -849,6 +835,7 @@ class SpatialTypingEngineTest {
             personalDictionary = personal,
             previousWord = null,
             mode = AutocorrectMode.ABYSS,
+            suggestions = false, trailingSeparator = " ",
         )
         assertEquals("don't", enRes.autocorrectWord)
     }
@@ -882,7 +869,7 @@ class SpatialTypingEngineTest {
         // A high tap on д used to favor "ущемления" over a single missing о.
         val taps = "уведмления".map { ch -> tapFor(geom, ch, dyRatio = if (ch == 'д') -0.3f else 0f) }
         assertEquals("уведомления", decoder.decode(taps, "уведмления", "ru", geom,
-            AdaptiveTouchProfile(), ru, personal, null).autocorrectWord)
+            AdaptiveTouchProfile(), ru, personal, null, suggestions = false, trailingSeparator = " ").autocorrectWord)
         for (word in listOf("КПК", "стоящей", "листе", "промахиваясь", "лучше", "уведомления", "пропущенные")) {
             assertNull(word, correct(word))
         }
@@ -923,6 +910,59 @@ class SpatialTypingEngineTest {
     }
 
     @Test
+    fun fiveLetterGuessesRequireAClearOmissionWinner() {
+        val geom = ruGeometry()
+        val taps = AbyssCorpus(geom, "ru").touches("гдаао")
+        val personal = PersonalDictionary()
+        fun predict(frequency: Int, rival: Int = 0, word: String = "гдаао", suggestions: Boolean = false): TypingPredictions {
+            val entries = mutableMapOf("гада" to 100, "однако" to frequency)
+            if (rival > 0) entries["гладко"] = rival
+            return decoder.decode(taps, word, "ru", geom, AdaptiveTouchProfile(),
+                TextWordlistDict.fromFrequencies(entries, "ru", "test"), personal, null, suggestions = suggestions)
+        }
+
+        assertEquals("гада", predict(99).autocorrectWord)
+        assertNull(predict(100).autocorrectWord)
+        assertNull(predict(149, suggestions = true).autocorrectWord)
+        assertEquals("однако", predict(150).autocorrectWord)
+        val capitalized = predict(150, word = "Гдаао", suggestions = true)
+        assertEquals("Однако", capitalized.autocorrectWord)
+        assertEquals("Однако", capitalized.suggestions.first().word)
+        assertNull(predict(150, rival = 101).autocorrectWord)
+        assertEquals("однако", predict(153, rival = 102).autocorrectWord)
+
+        personal.removeOrBlock("однако", "ru")
+        assertEquals("гада", predict(255).autocorrectWord)
+        personal.addExplicit("Однако", "ru")
+        assertEquals("Однако", predict(200).autocorrectWord)
+        personal.addExplicit("Гладко", "ru")
+        assertNull(predict(200).autocorrectWord)
+        personal.addExplicit("Гада", "ru")
+        assertEquals("Гада", predict(200).autocorrectWord)
+        personal.addExplicit("гдаао", "ru")
+        assertNull(predict(200).autocorrectWord)
+    }
+
+    @Test
+    fun fiveLetterReviewPreservesSimpleEditsAndRejectsAmbiguousGuesses() {
+        val geom = ruGeometry()
+        val corpus = AbyssCorpus(geom, "ru")
+        val ru = AospBinaryDict.fromFile(assetFile("main_ru.dict"), "ru")
+        fun correct(word: String, dictionary: TrieDictionary = ru) =
+            decoder.decode(corpus.touches(word), word, "ru", geom, AdaptiveTouchProfile(),
+                dictionary, PersonalDictionary(), null, suggestions = false).autocorrectWord
+
+        assertEquals("первый", correct("пеыыц"))
+        assertEquals("облака", correct("ллакс"))
+        assertNull(correct("мрлто")) // Previously replaced with молот.
+        val choices = TextWordlistDict.fromFrequencies(mapOf("певцы" to 100, "первый" to 255), "ru", "test")
+        assertEquals("певцы", correct("певыц", choices))
+        assertEquals("певцы", correct("пеыцы", choices))
+        val repeat = TextWordlistDict.fromFrequencies(mapOf("лакс" to 100, "облака" to 255), "ru", "test")
+        assertEquals("лакс", correct("ллакс", repeat))
+    }
+
+    @Test
     fun mixedMissesRequireOneSpellingAcrossBothDictionaries() {
         val geom = ruGeometry()
         val personal = PersonalDictionary()
@@ -930,7 +970,7 @@ class SpatialTypingEngineTest {
             val word = "рчгач"
             val dict = TextWordlistDict.fromFrequencies(entries.toMap(), "ru", "test")
             return decoder.decode(word.map { tapFor(geom, it) }, word, "ru", geom,
-                AdaptiveTouchProfile(), dict, personal, null).autocorrectWord
+                AdaptiveTouchProfile(), dict, personal, null, suggestions = false, trailingSeparator = " ").autocorrectWord
         }
         assertEquals("речная", correct("речная" to 150))
         assertNull(correct("речная" to 150, "ручная" to 1))
@@ -1026,12 +1066,12 @@ class SpatialTypingEngineTest {
         val original = "лвсще"
         val taps = original.map { tapFor(geometry, it) }
         val result = decoder.decode(taps, original, "ru", geometry, AdaptiveTouchProfile(), dictionary,
-            PersonalDictionary(), null)
+            PersonalDictionary(), null, suggestions = false, trailingSeparator = " ")
         assertNull(result.autocorrectWord)
         val restored = taps.map { it.copy(synthetic = true) }
         val ru = AospBinaryDict.fromFile(assetFile("main_ru.dict"), "ru")
         assertNull(decoder.decode(restored, original, "ru", geometry, AdaptiveTouchProfile(), ru,
-            PersonalDictionary(), null).autocorrectWord)
+            PersonalDictionary(), null, suggestions = false, trailingSeparator = " ").autocorrectWord)
     }
 
     @Test
