@@ -7,6 +7,7 @@
 - `app/build.gradle.kts` and `app/proguard-rules.pro` — unsigned `release` and `dev` APKs with the same R8 minification and resource shrinking.
 - `dictionaries/manifest.json` — pinned `Helium314/aosp-dictionaries` revision, revision-specific checksums and bundled RU/EN asset paths tracked by `renovate.json` and fetched by Gradle `fetchBundledDictionaries`.
 - [`docs/kernel.md`](../docs/kernel.md) — Abyss decision order, scoring, limits, rationale and regression examples. Update it alongside changes to autocorrection logic.
+- `app/src/test/java/com/yrmuq/anji/core/typing/` — `SpatialTypingEngineTest` covers individual regressions. `AbyssCorpus` generates repeatable taps and typos from `app/src/test/resources/abyss/`. `AbyssQualityTest` checks accuracy, wrong replacements and latency per layout and error type, writing case reports to `build/reports/abyss/<test task>/` in the app module.
 - `app/src/main/java/com/yrmuq/anji/core/errors/` — `AnjiErrorCode` and `AnjiException` aligned with `docs/errors.md`.
 - `app/src/main/java/com/yrmuq/anji/core/emoji/` — `EmojiCatalog` reads Renovate-tracked JEmoji data for bilingual search, filtering and recent choices. `EmojiDeletion` finds whole emoji boundaries for Backspace.
 - `app/src/main/java/com/yrmuq/anji/core/layout/` — extensible `LanguagePack` contract, `RussianLanguagePack`, `EnglishLanguagePack`, `LanguageRegistry`, and key hitbox `LayoutGeometry`.

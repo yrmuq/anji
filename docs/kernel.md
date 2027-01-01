@@ -19,4 +19,6 @@
 | `пр → по`, `пл → по` | Без точки встроенный вес известных сокращений обнуляется, иначе они мешают исправлению. Точка вплотную защищает `пр.` и `пл.`. |
 | `дл → до` | При опечатке в двухбуквенном слове вариант той же длины с баллом выше −1,6 опережает более частое продолжение. Если короткий вариант слишком слаб, возможно `для`. |
 
-При изменении правила обнови его причину и примеры в этом файле. В [тестах](../app/src/test/java/com/yrmuq/anji/core/typing/SpatialTypingEngineTest.kt) проверь и замену, и отказ. Точные коэффициенты — в [коде Abyss](../app/src/main/java/com/yrmuq/anji/core/typing/SpatialTypingEngine.kt).
+При изменении правила обнови причину и примеры. В [точечных тестах](../app/src/test/java/com/yrmuq/anji/core/typing/SpatialTypingEngineTest.kt) проверь замену и отказ. Коэффициенты — в [коде Abyss](../app/src/main/java/com/yrmuq/anji/core/typing/SpatialTypingEngine.kt).
+
+[Массовый тест](../app/src/test/java/com/yrmuq/anji/core/typing/AbyssQualityTest.kt) запускается вместе с `:app:testDebugUnitTest`. Сравнивай результаты отдельно по языкам и видам опечаток. В `app/build/reports/abyss/testDebugUnitTest/` лежат `ru.tsv` и `en.tsv` с каждым ответом. Время измеряется для отдельного слова без контекста.
