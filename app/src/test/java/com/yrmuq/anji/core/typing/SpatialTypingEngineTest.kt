@@ -643,7 +643,7 @@ class SpatialTypingEngineTest {
         assertEquals("до", correct("дл", " "))
         assertEquals("что", correct("чт", " "))
         assertNull(correct("чт", ". "))
-        for (word in listOf("по", "на", "им", "рис", "см", "кг", "ПР", "ПЛ", "ул", "стр")) {
+        for (word in listOf("по", "на", "им", "рис", "ПР", "ПЛ", "ул", "стр")) {
             assertNull(word, correct(word, " "))
         }
         personal.addExplicit("пр", "ru")
@@ -651,6 +651,59 @@ class SpatialTypingEngineTest {
         assertNull(correct("Пр", " ", suggestions = true))
         personal.removeOrBlock("по", "ru")
         assertNull(correct("пл", " "))
+    }
+
+    @Test
+    fun measurementContextUsesTheNearestNonSpaceBeforeTheWholeWord() {
+        for (prefix in listOf("10", "10 ", "площадь 12,5  ", "10\u00a0", "10\u202f", "10   ")) {
+            for (restored in listOf("", "г", "га")) {
+                assertTrue(prefix + restored, TokenGuard.followsNumber(prefix + restored, restored.length))
+            }
+        }
+        for (before in listOf("", " ", "иду ", "5 лет ", "5,  ", "1. ", "1\n ", "1\r  ", "1 — ")) {
+            assertTrue(before, !TokenGuard.followsNumber(before))
+        }
+    }
+
+    @Test
+    fun unitSymbolsNeedANumberAndDoNotDisplaceOrdinaryWords() {
+        val geom = ruGeometry()
+        val ru = AospBinaryDict.fromFile(assetFile("main_ru.dict"), "ru")
+        val personal = PersonalDictionary()
+        fun predict(word: String, before: String, separator: String = " ", suggestions: Boolean = false) =
+            decoder.decode(word.map { tapFor(geom, it) }, word, "ru", geom, AdaptiveTouchProfile(), ru,
+                personal, AdjacentWordExtractor.extract(before, RussianLanguagePack::isWordChar).previousWord,
+                suggestions = suggestions, trailingSeparator = separator, followsNumber = TokenGuard.followsNumber(before))
+
+        for (before in listOf("", "иду ", "смотрю  ", "5 лет ", "5, ", "5\n")) {
+            assertEquals(before, "на", predict("га", before).autocorrectWord)
+            assertEquals(before, "На", predict("Га", before, ".", suggestions = true).autocorrectWord)
+        }
+        for (symbol in listOf("га", "кг", "см", "мм", "км", "мл", "мг", "мин", "сек", "мс", "шт", "кВт", "Гц", "Мбит")) {
+            for (before in listOf("10", "10 ", "12,5  ", "10\u00a0")) {
+                assertNull(before + symbol, predict(symbol, before).autocorrectWord)
+                assertNull(before + symbol, predict(symbol, before, ". ", suggestions = true).autocorrectWord)
+            }
+        }
+        assertEquals("ко", predict("кг", "").autocorrectWord)
+        assertNull(predict("на", "").autocorrectWord)
+        assertNull(predict("ГА", "").autocorrectWord)
+        personal.addExplicit("га", "ru")
+        assertNull(predict("га", "иду ").autocorrectWord)
+    }
+
+    @Test
+    fun aUnitCannotWinAsACorrectionOutsideANumericContext() {
+        for ((lang, typo, unit) in listOf(listOf("ru", "гп", "га"), listOf("en", "kh", "kg"))) {
+            val geom = if (lang == "ru") ruGeometry() else enGeometry()
+            val dict = TextWordlistDict.fromFrequencies(mapOf(unit to 255), lang, "test")
+            fun predict(numeric: Boolean) = decoder.decode(typo.map { tapFor(geom, it) }, typo, lang,
+                geom, AdaptiveTouchProfile(), dict, PersonalDictionary(), null, followsNumber = numeric)
+            val outside = predict(false)
+            assertNull(outside.autocorrectWord)
+            assertTrue(outside.suggestions.none { it.word == unit })
+            assertEquals(unit, predict(true).autocorrectWord)
+        }
     }
 
     @Test
@@ -907,6 +960,35 @@ class SpatialTypingEngineTest {
         assertNull(correct("отмумтвие"))
         personal.removeOrBlock("присутствие", "ru")
         assertNull(correct("примумтвие"))
+    }
+
+    @Test
+    fun restoresTheMissingSoftSignAfterAMissedVerbEndingKey() {
+        val ru = AospBinaryDict.fromFile(assetFile("main_ru.dict"), "ru")
+        val geom = ruGeometry()
+        val personal = PersonalDictionary()
+        fun correct(word: String, miss: Int, offset: Float, edited: Boolean = false): String? {
+            val taps = word.mapIndexed { i, ch ->
+                tapFor(geom, ch, if (i == miss) offset else 0f).copy(synthetic = edited)
+            }
+            return decoder.decode(taps, word, "ru", geom, AdaptiveTouchProfile(), ru, personal, null,
+                suggestions = false, editedWord = edited, trailingSeparator = " ").autocorrectWord
+        }
+        for (offset in listOf(-0.45f, 0f, 0.4f)) {
+            assertEquals("Думаешь", correct("Думакш", 4, offset))
+            assertEquals("думаешь", correct("думакшь", 4, offset))
+            assertEquals("работаешь", correct("работакш", 6, offset))
+            assertEquals("читаешь", correct("читакш", 4, offset))
+            assertEquals("исправляется", correct("испоавляется", 3, offset))
+            assertEquals("обозначения", correct("оьозначения", 1, offset))
+        }
+        assertEquals("думаешь", correct("думакш", 4, 0f, edited = true))
+        assertNull(correct("думка", 3, 0f))
+        assertNull(correct("малыш", 3, 0f))
+        personal.removeOrBlock("думаешь", "ru")
+        assertTrue(correct("думакш", 4, -0.45f) != "думаешь")
+        personal.addExplicit("думакш", "ru")
+        assertNull(correct("думакш", 4, -0.45f))
     }
 
     @Test
