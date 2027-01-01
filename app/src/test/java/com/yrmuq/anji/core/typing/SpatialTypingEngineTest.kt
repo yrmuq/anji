@@ -2,6 +2,7 @@ package com.yrmuq.anji.core.typing
 
 import com.yrmuq.anji.core.dict.AospBinaryDict
 import com.yrmuq.anji.core.dict.TextWordlistDict
+import com.yrmuq.anji.core.dict.TrieDictionary
 import com.yrmuq.anji.core.layout.EnglishLanguagePack
 import com.yrmuq.anji.core.layout.LayoutBuilder
 import com.yrmuq.anji.core.layout.LayoutGeometry
@@ -906,6 +907,59 @@ class SpatialTypingEngineTest {
         assertNull(correct("отмумтвие"))
         personal.removeOrBlock("присутствие", "ru")
         assertNull(correct("примумтвие"))
+    }
+
+    @Test
+    fun fiveLetterGuessesRequireAClearOmissionWinner() {
+        val geom = ruGeometry()
+        val taps = AbyssCorpus(geom, "ru").touches("гдаао")
+        val personal = PersonalDictionary()
+        fun predict(frequency: Int, rival: Int = 0, word: String = "гдаао", suggestions: Boolean = false): TypingPredictions {
+            val entries = mutableMapOf("гада" to 100, "однако" to frequency)
+            if (rival > 0) entries["гладко"] = rival
+            return decoder.decode(taps, word, "ru", geom, AdaptiveTouchProfile(),
+                TextWordlistDict.fromFrequencies(entries, "ru", "test"), personal, null, suggestions = suggestions)
+        }
+
+        assertEquals("гада", predict(99).autocorrectWord)
+        assertNull(predict(100).autocorrectWord)
+        assertNull(predict(149, suggestions = true).autocorrectWord)
+        assertEquals("однако", predict(150).autocorrectWord)
+        val capitalized = predict(150, word = "Гдаао", suggestions = true)
+        assertEquals("Однако", capitalized.autocorrectWord)
+        assertEquals("Однако", capitalized.suggestions.first().word)
+        assertNull(predict(150, rival = 101).autocorrectWord)
+        assertEquals("однако", predict(153, rival = 102).autocorrectWord)
+
+        personal.removeOrBlock("однако", "ru")
+        assertEquals("гада", predict(255).autocorrectWord)
+        personal.addExplicit("Однако", "ru")
+        assertEquals("Однако", predict(200).autocorrectWord)
+        personal.addExplicit("Гладко", "ru")
+        assertNull(predict(200).autocorrectWord)
+        personal.addExplicit("Гада", "ru")
+        assertEquals("Гада", predict(200).autocorrectWord)
+        personal.addExplicit("гдаао", "ru")
+        assertNull(predict(200).autocorrectWord)
+    }
+
+    @Test
+    fun fiveLetterReviewPreservesSimpleEditsAndRejectsAmbiguousGuesses() {
+        val geom = ruGeometry()
+        val corpus = AbyssCorpus(geom, "ru")
+        val ru = AospBinaryDict.fromFile(assetFile("main_ru.dict"), "ru")
+        fun correct(word: String, dictionary: TrieDictionary = ru) =
+            decoder.decode(corpus.touches(word), word, "ru", geom, AdaptiveTouchProfile(),
+                dictionary, PersonalDictionary(), null, suggestions = false).autocorrectWord
+
+        assertEquals("первый", correct("пеыыц"))
+        assertEquals("облака", correct("ллакс"))
+        assertNull(correct("мрлто")) // Previously replaced with молот.
+        val choices = TextWordlistDict.fromFrequencies(mapOf("певцы" to 100, "первый" to 255), "ru", "test")
+        assertEquals("певцы", correct("певыц", choices))
+        assertEquals("певцы", correct("пеыцы", choices))
+        val repeat = TextWordlistDict.fromFrequencies(mapOf("лакс" to 100, "облака" to 255), "ru", "test")
+        assertEquals("лакс", correct("ллакс", repeat))
     }
 
     @Test

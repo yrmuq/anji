@@ -20,17 +20,17 @@ class AbyssQualityTest {
         }
     }
 
-    // Outward-rounded percentages from the 1.5.5 run. Never derive limits from the run under test.
+    // Outward-rounded percentages from 1.5.5 and the five-letter omission fix. Never derive limits from the run under test.
     private data class Limits(val minCases: Int, val minCorrectPct: Double, val maxWrongPct: Double)
 
     @Test fun russian() = evaluate(RussianLanguagePack, mapOf(
         InputKind.CLEAN to Limits(1100, 100.0, 0.0),
         InputKind.NEIGHBOR to Limits(1100, 89.0, 10.9),
         InputKind.SWAP to Limits(6200, 99.9, 0.1),
-        InputKind.OMIT to Limits(950, 70.0, 29.0),
+        InputKind.OMIT to Limits(950, 70.1, 28.5),
         InputKind.REPEAT to Limits(1100, 96.0, 4.0),
-        InputKind.MIXED to Limits(750, 44.5, 32.2),
-        InputKind.MIXED_TWO to Limits(750, 40.4, 20.3),
+        InputKind.MIXED to Limits(750, 45.0, 29.1),
+        InputKind.MIXED_TWO to Limits(750, 40.9, 16.6),
     ))
 
     @Test fun english() = evaluate(EnglishLanguagePack, mapOf(
@@ -65,12 +65,10 @@ class AbyssQualityTest {
         val results = cases.map(::run)
         writeReport(lang, results)
         val failures = mutableListOf<String>()
-        for (kind in InputKind.entries) {
-            val group = results.filter { it.case.kind == kind }
-            val limit = limits.getValue(kind)
+        fun checkGroup(kind: String, group: List<Result>, limit: Limits) {
             if (group.size < limit.minCases) {
                 failures.add("$lang $kind: only ${group.size} cases, expected at least ${limit.minCases}")
-                continue
+                return
             }
             val times = group.map { it.nanos }.sorted()
             fun us(p: Int) = times[(times.size * p - 1) / 100] / 1000
@@ -91,6 +89,15 @@ class AbyssQualityTest {
             }
             // Catch sustained stalls, not one GC pause on a shared runner.
             if (us(95) > 50_000) failures.add("$summary\n95th percentile exceeded 50 ms")
+        }
+        for (kind in InputKind.entries) {
+            checkGroup(kind.name, results.filter { it.case.kind == kind }, limits.getValue(kind))
+        }
+        if (lang == "ru") {
+            // Longer words can hide regressions in the most ambiguous five-letter inputs.
+            checkGroup("MIXED_TWO_5", results.filter {
+                it.case.kind == InputKind.MIXED_TWO && it.case.typed.length == 5
+            }, Limits(200, 13.8, 21.6))
         }
         assertTrue(failures.joinToString("\n"), failures.isEmpty())
     }
