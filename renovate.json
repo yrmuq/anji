@@ -14,6 +14,38 @@
         "\"repository\":\\s*\"(?<packageName>https://[^\"]+)\",\\s*\"branch\":\\s*\"(?<currentValue>[^\"]+)\",\\s*\"revision\":\\s*\"(?<currentDigest>[0-9a-f]{40})\""
       ],
       "datasourceTemplate": "git-refs"
+    },
+    {
+      "customType": "regex",
+      "description": "Track the Russian Wiktionary extraction date from Kaikki",
+      "managerFilePatterns": [
+        "/^dictionaries\\/wiktionary\\.txt$/"
+      ],
+      "matchStrings": [
+        "^(?<currentValue>\\d{4}-\\d{2}-\\d{2})\\s*$"
+      ],
+      "depNameTemplate": "ru-wiktionary",
+      "datasourceTemplate": "custom.ruWiktionary",
+      "versioningTemplate": "regex:^(?<major>\\d{4})-(?<minor>\\d{2})-(?<patch>\\d{2})$"
+    }
+  ],
+  "customDatasources": {
+    "ruWiktionary": {
+      "defaultRegistryUrlTemplate": "https://kaikki.org/ruwiktionary/rawdata.html",
+      "format": "plain",
+      "transformTemplates": [
+        "{\"releases\": [releases[$contains(version, \"data extracted on \") and $contains(version, \" from the ruwiktionary dump\")].{\"version\": $substringAfter(version, \"data extracted on \") ~> $substringBefore(\" from the ruwiktionary dump\")}]}"
+      ]
+    }
+  },
+  "packageRules": [
+    {
+      "matchDatasources": [
+        "custom.ruWiktionary"
+      ],
+      "groupName": null,
+      "automerge": false,
+      "branchTopic": "ru-wiktionary"
     }
   ]
 }

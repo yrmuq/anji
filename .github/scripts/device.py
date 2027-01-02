@@ -162,7 +162,11 @@ def capture_save_scenarios():
     assert typed().endswith(' рормально'), 'The symbol layer changed the pending word'
     shell(f'input tap {bracket[0]} {bracket[1]}')
     assert typed().endswith(' нормально)'), 'The closing bracket did not commit the correction'
-    type_keys([switch_layout, (168, 405)], 'inside-word')
+    # Check that the signed APK contains the offline labels and uses them on Space.
+    archaic = [(445, 1890), (636, 1890), (365, 2040), (445, 1745), (452, 2040), (255, 1745)]
+    shell('; '.join(f'input tap {x} {y}' for x, y in [switch_layout, space, *archaic, space]))
+    assert typed().endswith(' почему '), 'Expected посему to become почему'
+    type_keys([(168, 405)], 'inside-word')
 
 
 def exercise_data(theme):

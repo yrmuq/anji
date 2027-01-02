@@ -17,6 +17,10 @@ It incorporates or adapts the following open-source components under compatible 
 - **Upstream:** [Helium314/aosp-dictionaries](https://codeberg.org/Helium314/aosp-dictionaries)
 - **License:** CC BY 4.0 (source lists for `main_ru__experimental.dict` and `main_en_us__experimental.dict`, fetched at build time from the pinned commit in `dictionaries/manifest.json`).
 
+## Russian usage labels
+
+The [Russian Wiktionary contributors](https://ru.wiktionary.org/) provide the source entries. Each entry's history lists its authors. [Kaikki](https://kaikki.org/ruwiktionary/rawdata.html) extracts the data with Wiktextract. Anji filters the Russian meanings and inflections, removes stress marks and excludes spellings with modern uses. The [resulting list](app/src/main/resources/ru-archaic.txt.gz) is distributed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Its first line records the extraction date and SHA-256 of the source dump.
+
 ## Offline emoji panel
 - [JEmoji and JEmoji Languages](https://github.com/felldo/JEmoji) provide the catalog and localized search data under [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0).
 - [AndroidX Emoji2](https://github.com/androidx/androidx/tree/androidx-main/emoji2) renders emoji under [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0).
