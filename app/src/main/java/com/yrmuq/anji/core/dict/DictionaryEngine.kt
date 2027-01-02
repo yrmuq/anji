@@ -36,6 +36,8 @@ interface TrieDictionary {
 
     fun readChildren(groupRef: Int): List<TrieNode>
     fun lookupFrequency(word: String): Int
+    fun isArchaic(word: String): Boolean = false
+    fun effectiveFrequency(word: String, raw: Int): Int = if (raw > 1 && isArchaic(word)) 1 else raw
     fun predictNextWords(prevWord: String, limit: Int = 3): List<Pair<String, Int>>
 }
 
@@ -54,6 +56,10 @@ class AospBinaryDict private constructor(
     // Cache hot upper-level trie node groups so beam decoding avoids repeated byte decoding & allocations.
     private val groupCache = ConcurrentHashMap<Int, List<TrieNode>>(512)
     private val maxCachedGroups = 2048
+    // Load the Russian index with the dictionary, away from the first keystroke.
+    private val archaisms = if (metadata.locale == "ru") RussianArchaisms else null
+
+    override fun isArchaic(word: String): Boolean = archaisms?.contains(word) == true
 
     companion object {
         private const val MAGIC = 0x9bc13afe.toInt()
@@ -316,11 +322,11 @@ class AospBinaryDict private constructor(
     override fun lookupFrequency(word: String): Int {
         if (word.isEmpty()) return 0
         val exact = lookupNode(word)
-        if (exact != null && exact.frequency > 0) return exact.frequency
+        if (exact != null && exact.frequency > 0) return effectiveFrequency(word, exact.frequency)
         val lower = word.lowercase()
         if (lower != word) {
             val lNode = lookupNode(lower)
-            if (lNode != null && lNode.frequency > 0) return lNode.frequency
+            if (lNode != null && lNode.frequency > 0) return effectiveFrequency(lower, lNode.frequency)
         }
         return 0
     }
@@ -337,7 +343,7 @@ class AospBinaryDict private constructor(
         val resolved = ArrayList<Pair<String, Int>>(rawBigrams.size)
         for ((targetOff, bProb) in rawBigrams) {
             val word = resolveWordByNodeOffset(targetOff) ?: continue
-            resolved.add(word to (bProb + 1) * 16)
+            resolved.add(word to effectiveFrequency(word, (bProb + 1) * 16))
             if (resolved.size >= limit) break
         }
         return resolved

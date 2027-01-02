@@ -1,0 +1,58 @@
+name: Refresh Russian usage labels
+on:
+  pull_request:
+    branches: [main]
+    paths: [dictionaries/wiktionary.txt]
+permissions: {}
+jobs:
+  extract:
+    if: >-
+      github.event.pull_request.user.login == 'renovate[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'renovate/ru-wiktionary' &&
+      github.event.pull_request.changed_files == 1
+    runs-on: ubuntu-26.04
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /dictionaries/archaic.py
+      - name: Read only the proposed date from the PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/contents/dictionaries/wiktionary.txt?ref=$HEAD_SHA" \
+            -H 'Accept: application/vnd.github.raw+json' > dictionaries/wiktionary.txt
+      - run: python3 dictionaries/archaic.py --download "$RUNNER_TEMP/ru.jsonl.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: usage-labels
+          path: app/src/main/resources/ru-archaic.txt.gz
+          if-no-files-found: error
+  snapshot:
+    needs: extract
+    runs-on: ubuntu-26.04
+    permissions: {contents: write}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: usage-labels
+          digest-mismatch: error
+      - name: Attach the data to the same unchanged Renovate branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          base64 -w0 ru-archaic.txt.gz > "$RUNNER_TEMP/data"
+          jq -n --arg repo "$GITHUB_REPOSITORY" --arg sha "$HEAD_SHA" --rawfile data "$RUNNER_TEMP/data" '{
+            query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
+            variables: {input: {
+              branch: {repositoryNameWithOwner: $repo, branchName: "renovate/ru-wiktionary"},
+              expectedHeadOid: $sha, message: {headline: "Update Russian Wiktionary usage labels"},
+              fileChanges: {additions: [{path: "app/src/main/resources/ru-archaic.txt.gz", contents: $data}]}
+            }}
+          }' | gh api graphql --input - --jq '.data.createCommitOnBranch.commit.oid'

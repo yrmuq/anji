@@ -325,6 +325,7 @@ class SpatialBeamDecoder {
         private const val MAX_LENGTH_DELTA = 2
         private const val BASE_MIN_SCORE = -1.6
         private const val COMMON_WORD_FREQUENCY = 130
+        private const val MODERN_NEIGHBOR_FREQUENCY = 100
         private val BY_SCORE = compareByDescending<SuggestionCandidate> { it.score }
         // Only a viable two-letter correction should displace a longer completion.
         private val TWO_LETTER_FIRST = compareByDescending<SuggestionCandidate> {
@@ -424,6 +425,11 @@ class SpatialBeamDecoder {
         if (!suggestions && literalInPersonal) return TypingPredictions(emptyList(), null, null)
         val literalIsKnown = (literalFreq > 0 && !personalDictionary.isBlocked(literalWord, loc)) || literalInPersonal
         val bareAbbreviation = abbreviation && !literalInPersonal
+        val archaic = loc == "ru" && literalFreq == 1 && dictionary?.isArchaic(key) == true
+        val modern = if (archaic && !literalInPersonal && mode == AutocorrectMode.ABYSS && isRussianSpelling(literalWord)) {
+            modernNeighbor(literalWord, geometry, dictionary, personalDictionary, excluded)
+        } else null
+        if (archaic && !suggestions) return TypingPredictions(emptyList(), modern, null)
         val adjustedTaps = touches.map { tap ->
             if (tap.synthetic) tap.x to tap.y
             else adaptiveProfile.adjustTouch(loc, tap.x, tap.y, geometry, tap.literalChar)
@@ -501,7 +507,7 @@ class SpatialBeamDecoder {
         val top = sorted.firstOrNull()
         val literalCandidate = candidates[literalWord.lowercase()]
 
-        val primary = if (literalWord.length == 1) singleLetter else chooseAutocorrectAbyss(
+        val primary = if (archaic) modern else if (literalWord.length == 1) singleLetter else chooseAutocorrectAbyss(
             literalWord = literalWord,
             literalIsKnown = literalIsKnown,
             literalInPersonal = literalInPersonal,
@@ -670,9 +676,10 @@ class SpatialBeamDecoder {
             return charTapCost(ch, index, touches, adjustedTaps, geometry).also { tapCosts[slot] = it }
         }
 
-        fun recordCandidate(word: String, freq: Int, cost: Double, completionPenalty: Double = 0.0) {
-            if (freq <= 0 || word.isEmpty() || word.any { it.isWhitespace() }) return
+        fun recordCandidate(word: String, raw: Int, cost: Double, completionPenalty: Double = 0.0) {
+            if (raw <= 0 || word.isEmpty() || word.any { it.isWhitespace() }) return
             if (word.length !in minAllowedLen..maxAllowedLen) return
+            val freq = dictionary.effectiveFrequency(word, raw)
             val freqScore = ln(freq.toDouble() + (usage?.invoke(word) ?: 0) + 1.0) * 0.62
             val rareWordPenalty = when {
                 freq >= 50 -> 0.0
@@ -887,7 +894,7 @@ class SpatialBeamDecoder {
                                 // Strict +2 prefix completion on compressed leaf
                                 recordCandidate(
                                     word = newWord,
-                                    freq = node.frequency,
+                                    raw = node.frequency,
                                     cost = newCost,
                                     completionPenalty = completionPenalty(edge.substring(k)),
                                 )
@@ -1055,6 +1062,31 @@ class SpatialBeamDecoder {
     private fun isRussianSpelling(literal: String) = literal.indices.all { i ->
         val c = if (i == 0) literal[i].lowercaseChar() else literal[i]
         c in 'а'..'я' || c == 'ё'
+    }
+
+    // A real historical word warrants only one neighboring key miss and a clear modern alternative.
+    private fun modernNeighbor(
+        literal: String, geometry: LayoutGeometry, dictionary: TrieDictionary,
+        personal: PersonalDictionary, excluded: Set<String>,
+    ): String? {
+        var best: String? = null
+        var first = 0
+        var second = 0
+        val saved = personal.correctionTrie("ru")
+        fun consider(word: String, edits: Int, frequency: Int, source: TrieDictionary) {
+            if (frequency < MODERN_NEIGHBOR_FREQUENCY || personal.isBlocked(word, "ru")) return
+            if (source !== saved && (word in excluded || personal.contains(word, "ru"))) return
+            if (frequency > first) {
+                second = first
+                first = frequency
+                best = word
+            } else second = maxOf(second, frequency)
+        }
+        val typed = literal.lowercase()
+        visitRussianSpellings(typed, geometry, dictionary, 1, -1, ::consider)
+        if (saved != null) visitRussianSpellings(typed, geometry, saved, 1, -1, ::consider)
+        if (first < second * MIN_FREQUENCY_RATIO) return null
+        return best?.let { russianSpellingCase(it, literal, personal) }
     }
 
     // A single substitution, swapped pair or extra tap already explains the shorter or equal-length choice.
@@ -1251,10 +1283,14 @@ class SpatialBeamDecoder {
                     if (exact > maxMisses && skipped > maxAfterSkip) continue@nodes
                 }
                 if (node.frequency > 0) {
-                    if (length == n && exact in 1..maxDirect) {
-                        consider(buffer.concatToString(0, length), exact, node.frequency, source)
-                    } else if (length == n + 1 && skipped <= maxAfterSkip) {
-                        consider(buffer.concatToString(0, length), skipped + 1, node.frequency, source)
+                    val edits = when {
+                        length == n && exact in 1..maxDirect -> exact
+                        length == n + 1 && skipped <= maxAfterSkip -> skipped + 1
+                        else -> 0
+                    }
+                    if (edits > 0) {
+                        val word = buffer.concatToString(0, length)
+                        consider(word, edits, source.effectiveFrequency(word, node.frequency), source)
                     }
                 }
                 if (node.childRef >= 0 && (length < n || length == n && skipped <= maxAfterSkip)) {

@@ -586,6 +586,41 @@ class SpatialTypingEngineTest {
     }
 
     @Test
+    fun russianArchaismsYieldOnlyToClearModernNeighbors() {
+        val ru = AospBinaryDict.fromFile(assetFile("main_ru.dict"), "ru")
+        val geom = ruGeometry()
+        val personal = PersonalDictionary()
+        fun predict(word: String, previous: String? = null, show: Boolean = false) =
+            decoder.decode(word.map { tapFor(geom, it) }, word, "ru", geom, AdaptiveTouchProfile(), ru,
+                personal, previous, suggestions = show, trailingSeparator = " ")
+
+        assertEquals(1, ru.lookupFrequency("посему"))
+        assertEquals(1, ru.lookupFrequency("Посему"))
+        assertEquals(1, ru.lookupFrequency("владычество"))
+        assertEquals(1, ru.lookupFrequency("владычества"))
+        for (word in listOf("живот", "стол", "град", "ей", "братья", "перьями", "почему")) {
+            assertTrue(word, ru.lookupFrequency(word) > 1)
+        }
+        assertEquals("почему", predict("посему", "обычных").autocorrectWord)
+        assertEquals("Почему", predict("Посему").autocorrectWord)
+        assertEquals("почему", predict("посему", show = true).suggestions.first().word)
+        assertNull(predict("почему").autocorrectWord)
+        assertNull(predict("ПОСЕМУ").autocorrectWord)
+        assertNull(predict("днесь").autocorrectWord)
+        assertNull(predict("чреда").autocorrectWord) // вреда (114) and среда (115) compete
+        assertNull(predict("повелению").autocorrectWord) // поведению has weight 99
+        assertEquals("ведению", predict("велению").autocorrectWord) // weight 100
+
+        personal.removeOrBlock("почему", "ru")
+        assertNull(predict("посему").autocorrectWord)
+        personal.addExplicit("почему", "ru")
+        assertEquals("почему", predict("посему").autocorrectWord)
+        personal.addExplicit("посему", "ru")
+        assertNull(predict("посему").autocorrectWord)
+        assertNull(predict("Посему", show = true).autocorrectWord)
+    }
+
+    @Test
     fun prefersOnoInPhrasesAndNearTheSharedKeyEdgeButPreservesInterjections() {
         val ru = AospBinaryDict.fromFile(assetFile("main_ru.dict"), "ru")
         val geom = ruGeometry()

@@ -1,4 +1,6 @@
 set -eu
+python3 -B dictionaries/test_archaic.py
+python3 -B dictionaries/archaic.py --check
 if [ -f .trivyignore.yaml ]; then
     yq eval . .trivyignore.yaml >/dev/null
 fi

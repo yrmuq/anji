@@ -25,6 +25,7 @@ Anji is a Russian and English keyboard for Android. It uses the Android input me
 ## Features
 
 - Each layout has its own bundled dictionary. You can save personal words up to 48 characters long. Corrections use nearby keys, word frequency and preceding text.
+- Russian autocorrection can replace an archaic word with a common spelling one key away, such as `посему` → `почему`. Save an archaic spelling in My Dictionary to keep it.
 - Saved words use the same typo correction as common words. Their weight grows with use. Anji also learns where you tap. Fields marked private by the app disable learning and recent emoji tracking.
 - Word replacements expand a single shortcut on Space. Autocorrection skips address fields, recognizable addresses, short all-caps abbreviations and words longer than 48 characters.
 - Light, dark and system themes support optional Material You colors. Sound and vibration have separate controls.
@@ -95,6 +96,7 @@ Anji is distributed under [GPL-3.0](LICENSE). See [third-party notices](THIRD_PA
 | Component | Upstream | License | Integration Details |
 |---|---|---|---|
 | AOSP dictionaries | [Helium314/aosp-dictionaries](https://codeberg.org/Helium314/aosp-dictionaries) | `CC-BY-4.0` | Russian and US English word lists bundled with the APK. |
+| Russian usage labels | [Russian Wiktionary contributors](https://ru.wiktionary.org/) via [Kaikki](https://kaikki.org/ruwiktionary/rawdata.html) | `CC-BY-SA-4.0` | Offline list of archaic Russian spellings and inflections. |
 | Akko Lavenders | [LeanBitLab/LeanType-SoundPacks](https://github.com/LeanBitLab/LeanType-SoundPacks) via [monkeytypegame/monkeytype](https://github.com/monkeytypegame/monkeytype) | `GPL-3.0` | Ten keypress recordings. |
 | Sound playback | [LeanBitLab/LeanType](https://github.com/LeanBitLab/LeanType) | `GPL-3.0` | Adapted variation of sample, pitch, volume and stereo position. |
 | JEmoji | [felldo/JEmoji](https://github.com/felldo/JEmoji) | `Apache-2.0` | Emoji catalog and Russian and English search data. |

@@ -1,0 +1,5 @@
+ru-archaic.txt.gz is adapted from Russian Wiktionary by its contributors.
+Source and author histories: https://ru.wiktionary.org/
+Extraction by Wiktextract: https://kaikki.org/ruwiktionary/rawdata.html
+Anji filters archaic senses and forms, normalizes spellings and excludes modern uses.
+This list is licensed under CC BY-SA 4.0: https://creativecommons.org/licenses/by-sa/4.0/
